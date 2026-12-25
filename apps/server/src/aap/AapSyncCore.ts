@@ -304,7 +304,13 @@ export class AapSyncStateStore {
   }
 
   save(): void {
-    NodeFS.mkdirSync(NodePath.dirname(this.#path), { recursive: true });
+    const dir = NodePath.dirname(this.#path);
+    NodeFS.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    try {
+      NodeFS.chmodSync(dir, 0o700);
+    } catch {
+      // Ignore platforms that do not support POSIX chmod semantics.
+    }
     const tmp = `${this.#path}.tmp`;
     const body = JSON.stringify(
       {
@@ -568,7 +574,7 @@ export class AapHistorySyncScheduler {
   }
 
   enqueue(threadId: string): void {
-    if (this.#halted || this.#state.tombstones.has(threadId)) return;
+    if (!threadId || this.#halted || this.#state.tombstones.has(threadId)) return;
     this.#pending.add(threadId);
     this.#schedule(this.#config.debounceMs);
   }
