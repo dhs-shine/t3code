@@ -146,7 +146,7 @@ export function deterministicUuidV5(tag: string): string {
 
 const PEM_PRIVATE_RE = /-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-]*PRIVATE KEY-----|$)/g;
 const KV_SECRET_RE =
-  /(Bearer |Basic |foundation_session=|API_KEY=|AWS_SECRET_ACCESS_KEY=|PASSWORD=|SECRET_KEY=|ACCESS_TOKEN=)([A-Za-z0-9\-_.+/=]+)/gi;
+  /(Bearer |Basic |foundation_session=|API_KEY=|AWS_SECRET_ACCESS_KEY=|PASSWORD=|SECRET_KEY=|ACCESS_TOKEN=|AAP_LOCAL_HOST_TOKEN=|AAP_SYNC_TOKEN=|AAP_BRIDGE_TOKEN=|GITHUB_TOKEN=|GH_TOKEN=)([A-Za-z0-9\-_.+/=]+)/gi;
 const TOKEN_PREFIX_RE =
   /(?<![A-Za-z0-9])(?:sk-[A-Za-z0-9\-_.+/=]{16,}|ghp_[A-Za-z0-9\-_.+/=]{20,}|gho_[A-Za-z0-9\-_.+/=]{20,}|github_pat_[A-Za-z0-9\-_.+/=]{20,}|ctx_[A-Za-z0-9\-_.+/=]{16,}|aao_[A-Za-z0-9\-_.+/=]{16,}|rtm_[A-Za-z0-9\-_.+/=]{16,}|lmcp_[A-Za-z0-9\-_.+/=]{16,}|xoxb-[A-Za-z0-9\-_.+/=]{16,}|xoxp-[A-Za-z0-9\-_.+/=]{16,}|AKIA[A-Za-z0-9\-_.+/=]{16,}|AIza[A-Za-z0-9\-_.+/=]{20,})/g;
 
@@ -238,6 +238,22 @@ export function mapRuntimeMode(raw: string): string | null {
   return null;
 }
 
+function isValidBaseUrl(raw: string): boolean {
+  const cleaned = raw.trim().replace(/\/+$/, "");
+  if (!cleaned || /[\s\u0000-\u001f\u007f?#]/.test(cleaned)) return false;
+  try {
+    const parsed = new URL(cleaned);
+    return (
+      (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+      Boolean(parsed.host) &&
+      !parsed.username &&
+      !parsed.password
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function loadAapSyncConfigFromEnv(
   env: Readonly<Record<string, string | undefined>> = process.env,
   defaultStateFile = NodePath.join(process.env.HOME ?? ".", ".t3", "aap-sync-state.json"),
@@ -249,7 +265,18 @@ export function loadAapSyncConfigFromEnv(
   const projectId = (env.AAP_SYNC_PROJECT_ID ?? env.AAP_BRIDGE_PROJECT_ID ?? "").trim();
   const deviceId = (env.AAP_SYNC_DEVICE_ID ?? env.AAP_BRIDGE_DEVICE_ID ?? "").trim();
   const token = (env.AAP_SYNC_TOKEN ?? env.AAP_BRIDGE_TOKEN ?? "").trim();
-  if (!apiUrl || !orgId || !projectId || !deviceId || !token) return null;
+  const origin = (env.AAP_SYNC_ORIGIN ?? env.AAP_BRIDGE_ORIGIN ?? "http://localhost:5173").trim();
+  if (
+    !apiUrl ||
+    !orgId ||
+    !projectId ||
+    !deviceId ||
+    !token ||
+    !isValidBaseUrl(apiUrl) ||
+    !isValidBaseUrl(origin)
+  ) {
+    return null;
+  }
   const rawMode = (env.AAP_SYNC_MODE ?? "full_encrypted").trim();
   const syncMode: AapHistorySyncMode =
     rawMode === "transcript_only" || rawMode === "metadata_only" ? rawMode : "full_encrypted";
@@ -260,7 +287,7 @@ export function loadAapSyncConfigFromEnv(
     projectId,
     deviceId,
     token,
-    origin: (env.AAP_SYNC_ORIGIN ?? env.AAP_BRIDGE_ORIGIN ?? "http://localhost:5173").trim(),
+    origin,
     spkiHeader: env.AAP_SYNC_SPKI_HEADER ?? env.AAP_BRIDGE_SPKI_HEADER,
     clientCertPemPath: env.AAP_SYNC_CLIENT_CERT_PEM ?? env.AAP_BRIDGE_CLIENT_CERT_PEM,
     serverCaPemPath: env.AAP_SYNC_SERVER_CA_PEM ?? env.AAP_BRIDGE_SERVER_CA_PEM,

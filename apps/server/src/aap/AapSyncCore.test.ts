@@ -9,6 +9,7 @@ import {
   AapHistorySyncScheduler,
   buildAapSyncBatches,
   deterministicUuidV5,
+  loadAapSyncConfigFromEnv,
   redactSensitiveText,
   type AapSyncConfig,
   type AapSyncThreadSnapshot,
@@ -76,14 +77,29 @@ test("redactSensitiveText strips Bearer, API keys, and PEM blocks", () => {
   const input =
     "Authorization: Bearer supersecret\n" +
     "sk-1234567890abcdefghijklmnop\n" +
+    "AAP_LOCAL_HOST_TOKEN=hosttok123456\n" +
+    "GITHUB_TOKEN=ghtok123456\n" +
     "-----BEGIN PRIVATE KEY-----\nMIIBVQ==\n-----END PRIVATE KEY-----\n" +
     "plain text";
   const res = redactSensitiveText(input);
   assert.equal(res.redacted, true);
   assert.ok(!res.text.includes("supersecret"));
   assert.ok(!res.text.includes("sk-1234567890abcdefghijklmnop"));
+  assert.ok(!res.text.includes("hosttok123456"));
+  assert.ok(!res.text.includes("ghtok123456"));
   assert.ok(!res.text.includes("MIIBVQ=="));
   assert.ok(res.text.includes("plain text"));
+  assert.equal(
+    loadAapSyncConfigFromEnv({
+      AAP_SYNC_ENABLED: "true",
+      AAP_SYNC_API_URL: "https://api.example.com?bad=1",
+      AAP_SYNC_ORG_ID: "org-1",
+      AAP_SYNC_PROJECT_ID: "proj-1",
+      AAP_SYNC_DEVICE_ID: "dev-1",
+      AAP_SYNC_TOKEN: "tok",
+    }),
+    null,
+  );
 });
 
 test("buildAapSyncBatches chunks large threads (>100 turns, >512 KiB) before items", () => {
