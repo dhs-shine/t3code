@@ -428,36 +428,83 @@ export function buildAapSyncBatches(
     closed: snapshot.deleted,
   };
 
+  const turnBytes = (t: AapSyncBatch["turns"][number]): number => {
+    let n = Buffer.byteLength(t.prompt, "utf8");
+    for (const m of t.messages) n += Buffer.byteLength(m, "utf8");
+    return n;
+  };
+  const turnChunks: Array<{ turns: AapSyncBatch["turns"][number][]; bytes: number }> = [];
+  let tIdx = 0;
+  while (tIdx < turns.length) {
+    const chunkTurns: AapSyncBatch["turns"][number][] = [];
+    let chunkBytes = 0;
+    while (tIdx < turns.length && chunkTurns.length < MAX_AAP_BATCH_ITEMS) {
+      const cand = turns[tIdx]!;
+      const candBytes = turnBytes(cand);
+      if (chunkTurns.length > 0 && chunkBytes + candBytes > MAX_AAP_BATCH_BYTES) break;
+      chunkTurns.push(cand);
+      chunkBytes += candBytes;
+      tIdx += 1;
+    }
+    turnChunks.push({ turns: chunkTurns, bytes: chunkBytes });
+  }
+
   if (pendingItems.length === 0) {
-    if (turns.length === 0 && !titleClean && !snapshot.deleted) return [];
-    return [
-      {
-        batch_id: NodeCrypto.randomUUID(),
-        ...base,
-        turns: turns.slice(0, MAX_AAP_BATCH_ITEMS),
-        items: [],
-      },
-    ];
+    if (turnChunks.length === 0) {
+      if (!titleClean && !snapshot.deleted) return [];
+      return [
+        {
+          batch_id: NodeCrypto.randomUUID(),
+          ...base,
+          turns: [],
+          items: [],
+        },
+      ];
+    }
+    return turnChunks.map((tc) => ({
+      batch_id: NodeCrypto.randomUUID(),
+      ...base,
+      turns: tc.turns,
+      items: [],
+    }));
   }
 
   const batches: AapSyncBatch[] = [];
+  for (let i = 0; i < turnChunks.length - 1; i += 1) {
+    batches.push({
+      batch_id: NodeCrypto.randomUUID(),
+      ...base,
+      turns: turnChunks[i]!.turns,
+      items: [],
+    });
+  }
+  const lastTurnChunk = turnChunks.length > 0 ? turnChunks[turnChunks.length - 1]! : { turns: [], bytes: 0 };
+
   let idx = 0;
   let first = true;
   while (idx < pendingItems.length) {
     const chunk: AapSyncBatch["items"][number][] = [];
-    const chunkTurns = first ? turns.slice(0, MAX_AAP_BATCH_ITEMS) : [];
-    let chunkBytes = 0;
-    for (const t of chunkTurns) {
-      chunkBytes += Buffer.byteLength(t.prompt, "utf8");
-      for (const m of t.messages) chunkBytes += Buffer.byteLength(m, "utf8");
-    }
+    const chunkTurns = first ? lastTurnChunk.turns : [];
+    let chunkBytes = first ? lastTurnChunk.bytes : 0;
     while (idx < pendingItems.length && chunk.length < MAX_AAP_BATCH_ITEMS) {
       const cand = pendingItems[idx]!;
       const candBytes = Buffer.byteLength(cand.content_json, "utf8");
-      if (chunk.length > 0 && chunkBytes + candBytes > MAX_AAP_BATCH_BYTES) break;
+      if ((chunk.length > 0 || chunkTurns.length > 0) && chunkBytes + candBytes > MAX_AAP_BATCH_BYTES) {
+        break;
+      }
       chunk.push(cand);
       chunkBytes += candBytes;
       idx += 1;
+    }
+    if (chunk.length === 0 && chunkTurns.length > 0) {
+      batches.push({
+        batch_id: NodeCrypto.randomUUID(),
+        ...base,
+        turns: chunkTurns,
+        items: [],
+      });
+      first = false;
+      continue;
     }
     batches.push({
       batch_id: NodeCrypto.randomUUID(),

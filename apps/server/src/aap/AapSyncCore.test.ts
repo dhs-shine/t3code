@@ -86,6 +86,72 @@ test("redactSensitiveText strips Bearer, API keys, and PEM blocks", () => {
   assert.ok(res.text.includes("plain text"));
 });
 
+test("buildAapSyncBatches chunks large threads (>100 turns, >512 KiB) before items", () => {
+  const filler = "z".repeat(8192);
+  const runs = Array.from({ length: 105 }, (_, i) => ({
+    id: `run-${i + 1}`,
+    ordinal: i + 1,
+    provider: "codex",
+    model: "gpt-5",
+    status: "completed",
+    requestedAt: "2026-12-25T00:00:01Z",
+    completedAt: "2026-12-25T00:00:05Z",
+  }));
+  const messages = runs.map((r) => ({
+    id: `msg-${r.id}`,
+    runId: r.id,
+    role: "user",
+    text: `${r.id} ${filler}`,
+    createdAt: "2026-12-25T00:00:02Z",
+  }));
+  const snapshot: AapSyncThreadSnapshot = {
+    threadId: "thread-large",
+    title: "Large thread",
+    provider: "codex",
+    model: "gpt-5",
+    runtimeMode: "supervised",
+    branch: null,
+    isWorktree: false,
+    parentThreadId: null,
+    delegationId: null,
+    deleted: false,
+    runs,
+    messages,
+    items: [
+      {
+        id: "item-105",
+        runId: "run-105",
+        ordinal: 1,
+        type: "tool_result",
+        updatedAt: "2026-12-25T00:00:04Z",
+        payloadJson: '{"ok":true}',
+      },
+    ],
+  };
+  const batches = buildAapSyncBatches(snapshot, 1, 0, "full_encrypted");
+  assert.ok(batches.length >= 2);
+  const seenTurns = new Set<string>();
+  const seenItems: string[] = [];
+  for (const b of batches) {
+    assert.ok(b.turns.length <= 100);
+    assert.ok(b.items.length <= 100);
+    let bytes = 0;
+    for (const t of b.turns) {
+      bytes += Buffer.byteLength(t.prompt, "utf8");
+      for (const m of t.messages) bytes += Buffer.byteLength(m, "utf8");
+      seenTurns.add(t.client_turn_id);
+    }
+    for (const it of b.items) {
+      assert.ok(seenTurns.has(it.client_turn_id));
+      bytes += Buffer.byteLength(it.content_json, "utf8");
+      seenItems.push(it.call_ref);
+    }
+    assert.ok(bytes <= 512 * 1024);
+  }
+  assert.equal(seenTurns.size, 105);
+  assert.deepEqual(seenItems, ["item-105"]);
+});
+
 test("scheduler pushes batches, persists acked cursor, honors 410 tombstone, and halts on 403", async () => {
   const tmp = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-aap-sync-"));
   const stateFile = NodePath.join(tmp, "state.json");
