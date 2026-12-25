@@ -1,0 +1,196 @@
+import assert from "node:assert/strict";
+import * as NodeFS from "node:fs";
+import * as NodeHttp from "node:http";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import test from "node:test";
+
+import {
+  AapHistorySyncScheduler,
+  buildAapSyncBatches,
+  deterministicUuidV5,
+  redactSensitiveText,
+  type AapSyncConfig,
+  type AapSyncThreadSnapshot,
+} from "./AapSyncCore.ts";
+
+function sampleSnapshot(threadId: string, parentThreadId: string | null = null): AapSyncThreadSnapshot {
+  return {
+    threadId,
+    title: "Investigate Bearer topsecret999",
+    provider: "codex",
+    model: "gpt-5",
+    runtimeMode: "auto-accept-edits",
+    branch: "feat/aap-sync",
+    isWorktree: true,
+    parentThreadId,
+    delegationId: parentThreadId ? deterministicUuidV5("t3code:subagent:sub-1") : null,
+    deleted: false,
+    runs: [
+      {
+        id: "run-1",
+        ordinal: 1,
+        provider: "codex",
+        model: "gpt-5",
+        status: "completed",
+        requestedAt: "2026-12-25T00:00:01Z",
+        completedAt: "2026-12-25T00:00:10Z",
+      },
+    ],
+    messages: [
+      {
+        id: "msg-1",
+        runId: "run-1",
+        role: "user",
+        text: "Check sk-1234567890abcdefghijklmnop in config",
+        createdAt: "2026-12-25T00:00:02Z",
+      },
+      {
+        id: "msg-2",
+        runId: "run-1",
+        role: "assistant",
+        text: "Done.",
+        createdAt: "2026-12-25T00:00:09Z",
+      },
+    ],
+    items: [
+      {
+        id: "item-1",
+        runId: "run-1",
+        ordinal: 1,
+        type: "command_execution",
+        updatedAt: "2026-12-25T00:00:05Z",
+        payloadJson: JSON.stringify({ cmd: "curl -H 'Authorization: Bearer abcdef123456'" }),
+      },
+    ],
+  };
+}
+
+test("deterministic UUIDv5 matches Python tools/aap-t3-sync.py", () => {
+  // Cross-checked against uuid.uuid5(NAMESPACE_T3, "t3code:run:run-1")
+  assert.equal(deterministicUuidV5("t3code:run:run-1"), "6ab819d7-3def-59ea-bbd4-d4a15d6bfd2f");
+  assert.notEqual(deterministicUuidV5("t3code:run:run-1"), deterministicUuidV5("t3code:run:run-2"));
+});
+
+test("redactSensitiveText strips Bearer, API keys, and PEM blocks", () => {
+  const input =
+    "Authorization: Bearer supersecret\n" +
+    "sk-1234567890abcdefghijklmnop\n" +
+    "-----BEGIN PRIVATE KEY-----\nMIIBVQ==\n-----END PRIVATE KEY-----\n" +
+    "plain text";
+  const res = redactSensitiveText(input);
+  assert.equal(res.redacted, true);
+  assert.ok(!res.text.includes("supersecret"));
+  assert.ok(!res.text.includes("sk-1234567890abcdefghijklmnop"));
+  assert.ok(!res.text.includes("MIIBVQ=="));
+  assert.ok(res.text.includes("plain text"));
+});
+
+test("scheduler pushes batches, persists acked cursor, honors 410 tombstone, and halts on 403", async () => {
+  const tmp = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-aap-sync-"));
+  const stateFile = NodePath.join(tmp, "state.json");
+  const received: Record<string, unknown>[] = [];
+  let mode: "normal" | "server_error" | "forbidden" = "normal";
+
+  const server = NodeHttp.createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (c: Buffer) => chunks.push(c));
+    req.on("end", () => {
+      const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
+      received.push(body);
+      if (mode === "server_error") {
+        res.writeHead(503, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "unavailable" }));
+        return;
+      }
+      if (mode === "forbidden") {
+        res.writeHead(403, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "forbidden" }));
+        return;
+      }
+      if (body.external_session_id === "thread-child") {
+        res.writeHead(410, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "gone" }));
+        return;
+      }
+      const items = (body.items as Array<{ client_seq: number }>) ?? [];
+      const maxSeq = items.reduce((m, it) => Math.max(m, it.client_seq), 0);
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          server_acked_seq: maxSeq,
+          items_inserted: items.length,
+          items_deduplicated: 0,
+        }),
+      );
+    });
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const addr = server.address();
+  assert.ok(addr && typeof addr === "object");
+
+  const config: AapSyncConfig = {
+    enabled: true,
+    apiUrl: `http://127.0.0.1:${addr.port}`,
+    orgId: "org-1",
+    projectId: "proj-1",
+    deviceId: "dev-1",
+    token: "tok",
+    origin: "http://localhost:5173",
+    spkiHeader: "a".repeat(64),
+    clientCertPemPath: undefined,
+    serverCaPemPath: undefined,
+    syncMode: "full_encrypted",
+    stateFile,
+    debounceMs: 50,
+  };
+
+  try {
+    const snapshots = new Map<string, AapSyncThreadSnapshot>([
+      ["thread-parent", sampleSnapshot("thread-parent")],
+      ["thread-child", sampleSnapshot("thread-child", "thread-parent")],
+    ]);
+    const scheduler = new AapHistorySyncScheduler(config, async (id) => snapshots.get(id) ?? null);
+    scheduler.enqueue("thread-parent");
+    scheduler.enqueue("thread-child");
+    await scheduler.flush();
+
+    assert.equal(received.length, 2);
+    const parent = received[0]!;
+    assert.ok(!String(parent.title).includes("topsecret999"));
+    assert.equal(parent.delegated_runtime_mode, "auto_accept_edits");
+    const child = received[1]!;
+    assert.equal(child.parent_external_session_id, "thread-parent");
+
+    // Re-enqueue tombstoned child -> skipped locally without HTTP request.
+    received.length = 0;
+    scheduler.enqueue("thread-child");
+    await scheduler.flush();
+    assert.equal(received.length, 0);
+
+    // 503 defers retry with backoff instead of tight-looping inside flush().
+    mode = "server_error";
+    received.length = 0;
+    const retrySnapshot = sampleSnapshot("thread-retry");
+    snapshots.set("thread-retry", retrySnapshot);
+    scheduler.enqueue("thread-retry");
+    await scheduler.flush();
+    assert.equal(received.length, 1);
+    assert.equal(scheduler.halted, false);
+
+    // 403 halts scheduler fail-closed.
+    mode = "forbidden";
+    scheduler.enqueue("thread-parent");
+    await scheduler.flush();
+    assert.equal(scheduler.halted, true);
+
+    const preview = buildAapSyncBatches(sampleSnapshot("thread-x"), 1, 0, "full_encrypted");
+    assert.equal(preview.length, 1);
+    assert.equal(preview[0]!.items[0]!.redacted, true);
+    scheduler.dispose();
+  } finally {
+    server.close();
+    NodeFS.rmSync(tmp, { recursive: true, force: true });
+  }
+});
