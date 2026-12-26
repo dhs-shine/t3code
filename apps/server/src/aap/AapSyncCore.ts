@@ -148,7 +148,7 @@ const PEM_PRIVATE_RE = /-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-]
 const KV_SECRET_RE =
   /(Bearer |Basic |foundation_session=|API_KEY=|AWS_SECRET_ACCESS_KEY=|PASSWORD=|SECRET_KEY=|ACCESS_TOKEN=|AAP_LOCAL_HOST_TOKEN=|AAP_SYNC_TOKEN=|AAP_BRIDGE_TOKEN=|GITHUB_TOKEN=|GH_TOKEN=)([A-Za-z0-9\-_.+/=]+)/gi;
 const TOKEN_PREFIX_RE =
-  /(?<![A-Za-z0-9])(?:sk-[A-Za-z0-9\-_.+/=]{16,}|ghp_[A-Za-z0-9\-_.+/=]{20,}|gho_[A-Za-z0-9\-_.+/=]{20,}|github_pat_[A-Za-z0-9\-_.+/=]{20,}|ctx_[A-Za-z0-9\-_.+/=]{16,}|aao_[A-Za-z0-9\-_.+/=]{16,}|rtm_[A-Za-z0-9\-_.+/=]{16,}|lmcp_[A-Za-z0-9\-_.+/=]{16,}|xoxb-[A-Za-z0-9\-_.+/=]{16,}|xoxp-[A-Za-z0-9\-_.+/=]{16,}|AKIA[A-Za-z0-9\-_.+/=]{16,}|AIza[A-Za-z0-9\-_.+/=]{20,})/g;
+  /(?<![A-Za-z0-9])(?:sk-[A-Za-z0-9\-_.+/=]{16,}|ghp_[A-Za-z0-9\-_.+/=]{20,}|gho_[A-Za-z0-9\-_.+/=]{20,}|github_pat_[A-Za-z0-9\-_.+/=]{20,}|ctx_[A-Za-z0-9\-_.+/=]{16,}|aao_[A-Za-z0-9\-_.+/=]{16,}|rtm_[A-Za-z0-9\-_.+/=]{16,}|lmcp_[A-Za-z0-9\-_.+/=]{16,}|tpk_[A-Za-z0-9\-_.+/=]{16,}|xoxb-[A-Za-z0-9\-_.+/=]{16,}|xoxp-[A-Za-z0-9\-_.+/=]{16,}|AKIA[A-Za-z0-9\-_.+/=]{16,}|AIza[A-Za-z0-9\-_.+/=]{20,})/g;
 
 export function redactSensitiveText(raw: string): { text: string; redacted: boolean } {
   let redacted = false;
@@ -385,6 +385,8 @@ export function buildAapSyncBatches(
         promptParts.push(b.text);
       } else if (assistantMsgs.length < MAX_AAP_MESSAGES_PER_TURN) {
         assistantMsgs.push(b.text);
+      } else {
+        truncated = true;
       }
     }
     const promptBound = truncateUtf8(promptParts.join("\n\n"), MAX_AAP_TEXT_BYTES);

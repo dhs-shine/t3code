@@ -79,6 +79,7 @@ test("redactSensitiveText strips Bearer, API keys, and PEM blocks", () => {
     "sk-1234567890abcdefghijklmnop\n" +
     "AAP_LOCAL_HOST_TOKEN=hosttok123456\n" +
     "GITHUB_TOKEN=ghtok123456\n" +
+    "tpk_0123456789abcdef0123456789abcdef\n" +
     "-----BEGIN PRIVATE KEY-----\nMIIBVQ==\n-----END PRIVATE KEY-----\n" +
     "plain text";
   const res = redactSensitiveText(input);
@@ -87,6 +88,7 @@ test("redactSensitiveText strips Bearer, API keys, and PEM blocks", () => {
   assert.ok(!res.text.includes("sk-1234567890abcdefghijklmnop"));
   assert.ok(!res.text.includes("hosttok123456"));
   assert.ok(!res.text.includes("ghtok123456"));
+  assert.ok(!res.text.includes("tpk_0123456789abcdef"));
   assert.ok(!res.text.includes("MIIBVQ=="));
   assert.ok(res.text.includes("plain text"));
   assert.equal(
@@ -275,4 +277,19 @@ test("scheduler pushes batches, persists acked cursor, honors 410 tombstone, and
     server.close();
     NodeFS.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test("buildAapSyncBatches marks turn truncated when assistant messages exceed cap", () => {
+  const base = sampleSnapshot("thread-trunc");
+  const extra = Array.from({ length: 66 }, (_, i) => ({
+    id: `msg-extra-${i}`,
+    runId: "run-1",
+    role: "assistant",
+    text: `reply-${i}`,
+    createdAt: "2026-12-25T00:00:05Z",
+  }));
+  const batches = buildAapSyncBatches({ ...base, messages: [...base.messages, ...extra] }, 1, 0, "full_encrypted");
+  const turn = batches[0]!.turns[0]!;
+  assert.equal(turn.messages.length, 64);
+  assert.equal(turn.truncated, true);
 });
