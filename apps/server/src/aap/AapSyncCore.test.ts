@@ -326,3 +326,92 @@ void test("sanitizes workspace_ref branch control chars and rejects malformed SP
   });
   assert.equal(okCfg?.spkiHeader, "a".repeat(64));
 });
+
+void test("AAP_SYNC_REDACT_ENV_KEYS validates keys, scrubs custom secrets and sync token, and retries HTTP 408", async () => {
+  const customSecret = "CUSTOM_T3_SECRET_VALUE_987";
+  const syncToken = "t3-sync-session-token-12345";
+
+  assert.equal(
+    loadAapSyncConfigFromEnv({
+      AAP_SYNC_ENABLED: "true",
+      AAP_SYNC_API_URL: "http://127.0.0.1:8080",
+      AAP_SYNC_ORG_ID: "org-1",
+      AAP_SYNC_PROJECT_ID: "proj-1",
+      AAP_SYNC_DEVICE_ID: "dev-1",
+      AAP_SYNC_TOKEN: syncToken,
+      AAP_SYNC_REDACT_ENV_KEYS: "INVALID-KEY!",
+    }),
+    null,
+  );
+
+  const cfg = loadAapSyncConfigFromEnv({
+    AAP_SYNC_ENABLED: "true",
+    AAP_SYNC_API_URL: "http://127.0.0.1:8080",
+    AAP_SYNC_ORG_ID: "org-1",
+    AAP_SYNC_PROJECT_ID: "proj-1",
+    AAP_SYNC_DEVICE_ID: "dev-1",
+    AAP_SYNC_TOKEN: syncToken,
+    AAP_SYNC_REDACT_ENV_KEYS: "MY_CUSTOM_KEY,SHORT_KEY",
+    MY_CUSTOM_KEY: customSecret,
+    SHORT_KEY: "abc",
+  });
+  assert.ok(cfg);
+  const base = sampleSnapshot("thread-custom-redact");
+  const snapshot: AapSyncThreadSnapshot = {
+    ...base,
+    title: `Title with ${customSecret}`,
+    messages: [
+      {
+        id: "msg-1",
+        runId: "run-1",
+        role: "user",
+        text: `Prompt with ${customSecret} and ${syncToken}`,
+        createdAt: "2026-12-25T00:00:02Z",
+      },
+    ],
+    items: [
+      {
+        id: "item-1",
+        runId: "run-1",
+        ordinal: 1,
+        type: "command_execution",
+        updatedAt: "2026-12-25T00:00:05Z",
+        payloadJson: JSON.stringify({ cmd: `echo ${customSecret} ${syncToken}` }),
+      },
+    ],
+  };
+  const batches = buildAapSyncBatches(snapshot, 1, 0, "full_encrypted", cfg.redactSecretValues);
+  assert.ok(!String(batches[0]!.title).includes(customSecret));
+  assert.ok(!batches[0]!.turns[0]!.prompt.includes(customSecret));
+  assert.ok(!batches[0]!.turns[0]!.prompt.includes(syncToken));
+  assert.ok(!batches[0]!.items[0]!.content_json.includes(customSecret));
+  assert.ok(!batches[0]!.items[0]!.content_json.includes(syncToken));
+  assert.equal(batches[0]!.items[0]!.redacted, true);
+
+  // HTTP 408 is treated as transient backoff rather than terminal rejection.
+  const tmp = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-aap-408-"));
+  const stateFile = NodePath.join(tmp, "state.json");
+  let hits = 0;
+  const server = NodeHttp.createServer((_req, res) => {
+    hits += 1;
+    res.writeHead(408, { "content-type": "application/json" });
+    res.end(JSON.stringify({ error: "timeout" }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const addr = server.address();
+  assert.ok(addr && typeof addr === "object");
+  const scheduler = new AapHistorySyncScheduler(
+    { ...cfg, apiUrl: `http://127.0.0.1:${addr.port}`, stateFile, debounceMs: 50 },
+    async () => snapshot,
+  );
+  try {
+    scheduler.enqueue(snapshot.threadId);
+    await scheduler.flush();
+    assert.equal(hits, 1);
+    assert.equal(scheduler.halted, false);
+    scheduler.dispose();
+  } finally {
+    server.close();
+    NodeFS.rmSync(tmp, { recursive: true, force: true });
+  }
+});

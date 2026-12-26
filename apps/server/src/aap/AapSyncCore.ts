@@ -11,6 +11,8 @@ export const MAX_AAP_ITEM_BYTES = 64 * 1024;
 export const MAX_AAP_TEXT_BYTES = 64 * 1024;
 export const MAX_AAP_TITLE_BYTES = 512;
 export const MAX_AAP_MESSAGES_PER_TURN = 64;
+export const MAX_AAP_REDACT_ENV_KEYS = 64;
+export const MIN_AAP_CUSTOM_SECRET_BYTES = 6;
 
 // Must match tools/aap-t3-sync.py so sidecar and native fork share deterministic IDs.
 const NAMESPACE_T3_BYTES = Buffer.from("7f3f9a8c4b5a4b029a1d2b7e6d1c4f90", "hex");
@@ -31,6 +33,7 @@ export interface AapSyncConfig {
   readonly syncMode: AapHistorySyncMode;
   readonly stateFile: string;
   readonly debounceMs: number;
+  readonly redactSecretValues?: ReadonlyArray<string>;
 }
 
 export interface AapSyncSnapshotMessage {
@@ -150,7 +153,10 @@ const KV_SECRET_RE =
 const TOKEN_PREFIX_RE =
   /(?<![A-Za-z0-9])(?:sk-[A-Za-z0-9\-_.+/=]{16,}|ghp_[A-Za-z0-9\-_.+/=]{20,}|gho_[A-Za-z0-9\-_.+/=]{20,}|github_pat_[A-Za-z0-9\-_.+/=]{20,}|ctx_[A-Za-z0-9\-_.+/=]{16,}|aao_[A-Za-z0-9\-_.+/=]{16,}|rtm_[A-Za-z0-9\-_.+/=]{16,}|lmcp_[A-Za-z0-9\-_.+/=]{16,}|tpk_[A-Za-z0-9\-_.+/=]{16,}|xoxb-[A-Za-z0-9\-_.+/=]{16,}|xoxp-[A-Za-z0-9\-_.+/=]{16,}|AKIA[A-Za-z0-9\-_.+/=]{16,}|AIza[A-Za-z0-9\-_.+/=]{20,})/g;
 
-export function redactSensitiveText(raw: string): { text: string; redacted: boolean } {
+export function redactSensitiveText(
+  raw: string,
+  extraSecrets: ReadonlyArray<string> = [],
+): { text: string; redacted: boolean } {
   let redacted = false;
   let text = raw.replace(PEM_PRIVATE_RE, () => {
     redacted = true;
@@ -165,6 +171,12 @@ export function redactSensitiveText(raw: string): { text: string; redacted: bool
     redacted = true;
     return "[REDACTED]";
   });
+  for (const secret of extraSecrets) {
+    if (secret.length >= MIN_AAP_CUSTOM_SECRET_BYTES && text.includes(secret)) {
+      text = text.replaceAll(secret, "[REDACTED]");
+      redacted = true;
+    }
+  }
   return { text, redacted };
 }
 
@@ -263,6 +275,31 @@ function isValidBaseUrl(raw: string): boolean {
 }
 
 const SPKI_HEX_RE = /^[0-9a-f]{64}$/i;
+const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
+
+function parseExtraRedactSecrets(
+  rawKeys: string | undefined,
+  env: Readonly<Record<string, string | undefined>>,
+  token: string,
+): string[] | null {
+  const keys = new Set<string>();
+  if (rawKeys) {
+    for (const part of rawKeys.split(",")) {
+      const key = part.trim();
+      if (!key) continue;
+      if (!ENV_KEY_RE.test(key)) return null;
+      keys.add(key);
+      if (keys.size > MAX_AAP_REDACT_ENV_KEYS) return null;
+    }
+  }
+  const values = new Set<string>();
+  if (token.length >= MIN_AAP_CUSTOM_SECRET_BYTES) values.add(token);
+  for (const key of keys) {
+    const val = (env[key] ?? "").trim();
+    if (val.length >= MIN_AAP_CUSTOM_SECRET_BYTES) values.add(val);
+  }
+  return [...values].toSorted((a, b) => b.length - a.length || a.localeCompare(b));
+}
 
 function stripAsciiControl(raw: string): string {
   let out = "";
@@ -300,6 +337,10 @@ export function loadAapSyncConfigFromEnv(
   ) {
     return null;
   }
+  const redactSecretValues = parseExtraRedactSecrets(env.AAP_SYNC_REDACT_ENV_KEYS, env, token);
+  if (redactSecretValues === null) {
+    return null;
+  }
   const rawMode = (env.AAP_SYNC_MODE ?? "full_encrypted").trim();
   const syncMode: AapHistorySyncMode =
     rawMode === "transcript_only" || rawMode === "metadata_only" ? rawMode : "full_encrypted";
@@ -317,6 +358,7 @@ export function loadAapSyncConfigFromEnv(
     syncMode,
     stateFile: (env.AAP_SYNC_STATE_FILE ?? defaultStateFile).trim(),
     debounceMs: Math.max(50, Math.min(30_000, Number(env.AAP_SYNC_DEBOUNCE_MS ?? 500) || 500)),
+    redactSecretValues,
   };
 }
 
@@ -381,6 +423,7 @@ export function buildAapSyncBatches(
   syncEpoch: number,
   ackedSeq: number,
   requestedSyncMode: AapHistorySyncMode,
+  extraSecrets: ReadonlyArray<string> = [],
 ): AapSyncBatch[] {
   const messagesByRun = new Map<string, AapSyncSnapshotMessage[]>();
   for (const msg of snapshot.messages) {
@@ -401,7 +444,7 @@ export function buildAapSyncBatches(
     const assistantMsgs: string[] = [];
     let truncated = false;
     for (const m of msgs) {
-      const r = redactSensitiveText(m.text);
+      const r = redactSensitiveText(m.text, extraSecrets);
       const b = truncateUtf8(r.text, MAX_AAP_TEXT_BYTES);
       truncated ||= b.truncated;
       if (m.role.toLowerCase() === "user") {
@@ -439,7 +482,7 @@ export function buildAapSyncBatches(
     const clientSeq = runOrd * 100_000 + itemOrd;
     if (clientSeq <= ackedSeq) continue;
     const kind = mapItemKind(item.type);
-    const r = redactSensitiveText(item.payloadJson);
+    const r = redactSensitiveText(item.payloadJson, extraSecrets);
     const b = truncateUtf8(r.text, MAX_AAP_ITEM_BYTES);
     const callRef = item.id.slice(0, 128);
     pendingItems.push({
@@ -456,7 +499,10 @@ export function buildAapSyncBatches(
   }
   pendingItems.sort((a, b) => a.client_seq - b.client_seq);
 
-  const titleClean = truncateUtf8(redactSensitiveText(snapshot.title).text, MAX_AAP_TITLE_BYTES).text;
+  const titleClean = truncateUtf8(
+    redactSensitiveText(snapshot.title, extraSecrets).text,
+    MAX_AAP_TITLE_BYTES,
+  ).text;
   const cleanBranch = snapshot.branch ? stripAsciiControl(snapshot.branch).slice(0, 200) : "";
   const base = {
     client_kind: "t3code" as const,
@@ -702,6 +748,7 @@ export class AapHistorySyncScheduler {
             this.#state.syncEpoch,
             acked,
             this.#config.syncMode,
+            this.#config.redactSecretValues ?? [],
           );
           let threadSucceeded = true;
           for (const batch of batches) {
@@ -741,7 +788,7 @@ export class AapHistorySyncScheduler {
               this.#pending.clear();
               this.#onWarn(`AAP sync halted fail-closed on HTTP ${res.status}`);
               return;
-            } else if (res.status === 429 || res.status >= 500) {
+            } else if (res.status === 408 || res.status === 429 || res.status >= 500) {
               threadSucceeded = false;
               const attempts = (this.#retryAttempts.get(threadId) ?? 0) + 1;
               this.#retryAttempts.set(threadId, attempts);
