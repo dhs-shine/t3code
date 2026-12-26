@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import * as NodeCrypto from "node:crypto";
 import { MCP_PEER_LINK_SOFTWARE_ID, type AuthMcpClientAccess } from "@t3tools/contracts/auth";
-import { NonNegativeInt, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  EnvironmentId,
+  NonNegativeInt,
+  ThreadId,
+  TurnItemId,
+} from "@t3tools/contracts/baseSchemas";
+import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environment";
 import { EnvironmentHttpApi } from "@t3tools/contracts/environmentHttp";
 import {
   OrchestrationV2GetTurnItemResult,
@@ -20,17 +26,27 @@ import {
   PEER_LINK_THREAD_HISTORY_ROUTE,
   PEER_LINK_THREAD_ITEM_ROUTE,
   PEER_LINK_THREAD_STREAM_ROUTE,
+  type PeerLink,
+  type PeerLinkThreadReadError,
 } from "@t3tools/contracts/peerLink";
 import { Project } from "@t3tools/contracts/project";
 import { OrchestrationThreadSearchMatch } from "@t3tools/contracts/threadSearch";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpApi from "effect/http-api/HttpApi";
 import * as HttpApiClient from "effect/http-api/HttpApiClient";
 
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { linkedSnapshotHash } from "../peer/linkedSnapshotHash.ts";
+import * as PeerLinks from "../peer/PeerLinks.ts";
+import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
+import * as PeerThreadRelay from "../peer/PeerThreadRelay.ts";
 
 const PeerHttpApi = HttpApi.make(EnvironmentHttpApi.identifier)
   .add(EnvironmentHttpApi.groups.metadata)
@@ -39,6 +55,26 @@ const PeerHttpApi = HttpApi.make(EnvironmentHttpApi.identifier)
 
 const LINK_REDIRECT_URI = "http://127.0.0.1/t3code-peer-link";
 const MCP_PROTOCOL_VERSION = "2025-06-18";
+
+const ProjectListSchema = Schema.Struct({
+  projects: Schema.Array(Project),
+  nextCursor: Schema.NullOr(NonNegativeInt),
+});
+
+const ThreadSearchSchema = Schema.Struct({
+  currentThreadId: Schema.optional(Schema.NullOr(ThreadId)),
+  matches: Schema.Array(
+    Schema.Struct({
+      threadId: OrchestrationThreadSearchMatch.fields.threadId,
+      projectId: OrchestrationThreadSearchMatch.fields.projectId,
+      title: Schema.String,
+      link: Schema.optional(Schema.String),
+      source: Schema.Literals(["title", "user", "assistant"]),
+      snippet: Schema.optional(OrchestrationThreadSearchMatch.fields.snippet),
+      messageCreatedAt: Schema.optional(OrchestrationThreadSearchMatch.fields.messageCreatedAt),
+    }),
+  ),
+});
 
 const decodeStreamItem = Schema.decodeUnknownSync(
   Schema.fromJsonString(Schema.toCodecJson(OrchestrationV2ThreadStreamItem)),
@@ -51,14 +87,7 @@ const decodeItem = Schema.decodeUnknownSync(
 );
 const decodeProject = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.toCodecJson(Project)));
 const decodeProjectList = Schema.decodeUnknownSync(
-  Schema.fromJsonString(
-    Schema.toCodecJson(
-      Schema.Struct({
-        projects: Schema.Array(Project),
-        nextCursor: Schema.NullOr(NonNegativeInt),
-      }),
-    ),
-  ),
+  Schema.fromJsonString(Schema.toCodecJson(ProjectListSchema)),
 );
 const decodeThreadList = Schema.decodeUnknownSync(
   Schema.fromJsonString(Schema.toCodecJson(OrchestratorMcpThreadListResult)),
@@ -73,26 +102,7 @@ const decodeCapabilities = Schema.decodeUnknownSync(
   Schema.fromJsonString(Schema.toCodecJson(OrchestratorMcpCapabilitiesResult)),
 );
 const decodeThreadSearch = Schema.decodeUnknownSync(
-  Schema.fromJsonString(
-    Schema.toCodecJson(
-      Schema.Struct({
-        currentThreadId: Schema.optional(Schema.NullOr(ThreadId)),
-        matches: Schema.Array(
-          Schema.Struct({
-            threadId: OrchestrationThreadSearchMatch.fields.threadId,
-            projectId: OrchestrationThreadSearchMatch.fields.projectId,
-            title: Schema.String,
-            link: Schema.optional(Schema.String),
-            source: Schema.Literals(["title", "user", "assistant"]),
-            snippet: Schema.optional(OrchestrationThreadSearchMatch.fields.snippet),
-            messageCreatedAt: Schema.optional(
-              OrchestrationThreadSearchMatch.fields.messageCreatedAt,
-            ),
-          }),
-        ),
-      }),
-    ),
-  ),
+  Schema.fromJsonString(Schema.toCodecJson(ThreadSearchSchema)),
 );
 const decodeThreadWait = Schema.decodeUnknownSync(
   Schema.fromJsonString(Schema.toCodecJson(OrchestratorMcpThreadWaitResult)),
@@ -269,6 +279,7 @@ export async function runAapPeerLinkInterop(input: AapPeerLinkInteropInput): Pro
 
       return {
         client,
+        descriptor,
         environmentId: descriptor.environmentId,
         token: issued.access_token,
       };
@@ -540,7 +551,147 @@ export async function runAapPeerLinkInterop(input: AapPeerLinkInteropInput): Pro
   const item = decodeItem(await itemResp.text());
   assert.ok(item.item !== null);
 
-  // Exercise RFC 7009 revoke via HttpApiClient and confirm immediate 401
+  // Exercise T3 Code's actual production PeerMcpClient.layer + PeerThreadRelay.layer live against AAP!
+  let recordedExpiryCount = 0;
+  const nowUtc = DateTime.nowUnsafe();
+  const stubPeerLink: PeerLink = {
+    environmentId: result.descriptor.environmentId,
+    label: result.descriptor.label,
+    urls: [origin],
+    access: input.access,
+    linkedAt: nowUtc,
+    expiresAt: DateTime.add(nowUtc, { hours: 1 }),
+    lastReachedAt: nowUtc,
+    lastError: null,
+  };
+  const livePeerLinksLayer = Layer.succeed(
+    PeerLinks.PeerLinks,
+    PeerLinks.PeerLinks.of({
+      link: () => Effect.die("unused"),
+      linkUnlessLinked: () => Effect.die("unused"),
+      list: Effect.succeed([]),
+      names: Effect.succeed([]),
+      get: (envId) =>
+        Effect.succeed(
+          envId === result.descriptor.environmentId ? Option.some(stubPeerLink) : Option.none(),
+        ),
+      unlink: () => Effect.die("unused"),
+      resolve: () =>
+        Effect.succeed({
+          link: stubPeerLink,
+          url: origin,
+          token: result.token,
+          capabilities: result.descriptor.capabilities,
+        }),
+      recordOutcome: () => Effect.void,
+      recordExpiry: () =>
+        Effect.sync(() => {
+          recordedExpiryCount += 1;
+        }),
+    }),
+  );
+  const localEnvId = EnvironmentId.make(NodeCrypto.randomUUID());
+  const localEnvDescriptor: ExecutionEnvironmentDescriptor = {
+    ...result.descriptor,
+    environmentId: localEnvId,
+    label: "T3 Code Interop Client",
+  };
+  const liveServerEnvLayer = Layer.succeed(
+    ServerEnvironment.ServerEnvironment,
+    ServerEnvironment.ServerEnvironment.of({
+      getEnvironmentId: Effect.succeed(localEnvId),
+      getDescriptor: Effect.succeed(localEnvDescriptor),
+    }),
+  );
+  const livePeerServicesLayer = Layer.mergeAll(
+    PeerMcpClient.layer,
+    PeerThreadRelay.layer,
+  ).pipe(Layer.provide(Layer.mergeAll(livePeerLinksLayer, liveServerEnvLayer, FetchHttpClient.layer)));
+
+  const peerEnvId = result.descriptor.environmentId;
+  const targetThreadId = ThreadId.make(input.threadId);
+  const targetItemId = TurnItemId.make(firstItemId);
+
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const peerMcp = yield* PeerMcpClient.PeerMcpClient;
+      const peerRelay = yield* PeerThreadRelay.PeerThreadRelay;
+      const limits = { runtimeMode: "full-access" as const, interactionMode: "plan" as const };
+
+      // 1. Real PeerMcpClient handshake + native T3 tool calls + typed OrchestratorMcpFailure refusal
+      const liveCaps = yield* peerMcp.call({
+        environmentId: peerEnvId,
+        tool: "orchestrator_capabilities",
+        arguments: {},
+        limits,
+        success: OrchestratorMcpCapabilitiesResult,
+      });
+      assert.equal(liveCaps.features.incrementalThreadRead, true);
+
+      const liveProjects = yield* peerMcp.call({
+        environmentId: peerEnvId,
+        tool: "t3_project_list",
+        arguments: { limit: 10 },
+        limits,
+        success: ProjectListSchema,
+      });
+      assert.equal(liveProjects.projects.length, 1);
+
+      const liveRead = yield* peerMcp.call({
+        environmentId: peerEnvId,
+        tool: "t3_thread_read",
+        arguments: { threadId: input.threadId, beforePosition: Number.MAX_SAFE_INTEGER, limit: 10 },
+        limits,
+        success: OrchestratorMcpThreadReadResult,
+      });
+      assert.equal(liveRead.thread.threadId, input.threadId);
+
+      const refusedSend = yield* peerMcp
+        .call({
+          environmentId: peerEnvId,
+          tool: "t3_thread_send",
+          arguments: { threadId: input.threadId, message: "blocked" },
+          limits,
+          success: Schema.Unknown,
+        })
+        .pipe(Effect.flip);
+      assert.equal(refusedSend.code, "capability_denied");
+
+      // 2. Real PeerThreadRelay subscribe (with compactIds=1 + Sse.decode), historyPage, and item
+      const relayedSnap = yield* peerRelay
+        .subscribe({ environmentId: peerEnvId, threadId: targetThreadId })
+        .pipe(Stream.runHead);
+      assert.ok(Option.isSome(relayedSnap));
+      assert.equal(relayedSnap.value.kind, "snapshot");
+
+      const relayedSync = yield* peerRelay
+        .subscribe({
+          environmentId: peerEnvId,
+          threadId: targetThreadId,
+          ifSnapshotMatches: snapHash,
+        })
+        .pipe(Stream.runHead);
+      assert.ok(Option.isSome(relayedSync));
+      assert.equal(relayedSync.value.kind, "synchronized");
+
+      const relayedHistory = yield* peerRelay.historyPage({
+        environmentId: peerEnvId,
+        threadId: targetThreadId,
+        cursor: input.historyCursor,
+      });
+      assert.ok(relayedHistory.items.length >= 1);
+
+      const relayedItem = yield* peerRelay.item({
+        environmentId: peerEnvId,
+        threadId: targetThreadId,
+        itemId: targetItemId,
+      });
+      assert.ok(relayedItem.item !== null);
+    }).pipe(Effect.provide(livePeerServicesLayer)),
+  );
+  assert.ok(recordedExpiryCount >= 1, "expected PeerMcpClient/PeerThreadRelay to record T3-Link-Expires-At");
+
+  // Exercise RFC 7009 revoke via HttpApiClient and confirm immediate 401 + PeerThreadRelay rejected
   await Effect.runPromise(
     result.client.mcpOAuth
       .revoke({ payload: { token: Redacted.make(result.token) } })
@@ -555,6 +706,20 @@ export async function runAapPeerLinkInterop(input: AapPeerLinkInteropInput): Pro
     body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }),
   });
   assert.equal(afterRevoke.status, 401);
+
+  const postRevokeRelayErr: PeerLinkThreadReadError = await Effect.runPromise(
+    Effect.gen(function* () {
+      const peerRelay = yield* PeerThreadRelay.PeerThreadRelay;
+      return yield* peerRelay
+        .item({
+          environmentId: peerEnvId,
+          threadId: targetThreadId,
+          itemId: targetItemId,
+        })
+        .pipe(Effect.flip);
+    }).pipe(Effect.provide(livePeerServicesLayer)),
+  );
+  assert.equal(postRevokeRelayErr.reason, "rejected");
 
   return {
     environmentId: result.environmentId,
