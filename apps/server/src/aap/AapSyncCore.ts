@@ -238,9 +238,17 @@ export function mapRuntimeMode(raw: string): string | null {
   return null;
 }
 
+function hasInvalidUrlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x20 || code === 0x7f || code === 0x3f || code === 0x23) return true;
+  }
+  return /\s/.test(value);
+}
+
 function isValidBaseUrl(raw: string): boolean {
   const cleaned = raw.trim().replace(/\/+$/, "");
-  if (!cleaned || /[\s\u0000-\u001f\u007f?#]/.test(cleaned)) return false;
+  if (!cleaned || hasInvalidUrlChar(cleaned)) return false;
   try {
     const parsed = new URL(cleaned);
     return (

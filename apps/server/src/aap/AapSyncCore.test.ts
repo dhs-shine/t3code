@@ -67,13 +67,13 @@ function sampleSnapshot(threadId: string, parentThreadId: string | null = null):
   };
 }
 
-test("deterministic UUIDv5 matches Python tools/aap-t3-sync.py", () => {
+void test("deterministic UUIDv5 matches Python tools/aap-t3-sync.py", () => {
   // Cross-checked against uuid.uuid5(NAMESPACE_T3, "t3code:run:run-1")
   assert.equal(deterministicUuidV5("t3code:run:run-1"), "6ab819d7-3def-59ea-bbd4-d4a15d6bfd2f");
   assert.notEqual(deterministicUuidV5("t3code:run:run-1"), deterministicUuidV5("t3code:run:run-2"));
 });
 
-test("redactSensitiveText strips Bearer, API keys, and PEM blocks", () => {
+void test("redactSensitiveText strips Bearer, API keys, and PEM blocks", () => {
   const input =
     "Authorization: Bearer supersecret\n" +
     "sk-1234567890abcdefghijklmnop\n" +
@@ -104,7 +104,7 @@ test("redactSensitiveText strips Bearer, API keys, and PEM blocks", () => {
   );
 });
 
-test("buildAapSyncBatches chunks large threads (>100 turns, >512 KiB) before items", () => {
+void test("buildAapSyncBatches chunks large threads (>100 turns, >512 KiB) before items", () => {
   const filler = "z".repeat(8192);
   const runs = Array.from({ length: 105 }, (_, i) => ({
     id: `run-${i + 1}`,
@@ -170,7 +170,7 @@ test("buildAapSyncBatches chunks large threads (>100 turns, >512 KiB) before ite
   assert.deepEqual(seenItems, ["item-105"]);
 });
 
-test("scheduler pushes batches, persists acked cursor, honors 410 tombstone, and halts on 403", async () => {
+void test("scheduler pushes batches, persists acked cursor, honors 410 tombstone, and halts on 403", async () => {
   const tmp = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-aap-sync-"));
   const stateFile = NodePath.join(tmp, "state.json");
   const received: Record<string, unknown>[] = [];
@@ -279,7 +279,7 @@ test("scheduler pushes batches, persists acked cursor, honors 410 tombstone, and
   }
 });
 
-test("buildAapSyncBatches marks turn truncated when assistant messages exceed cap", () => {
+void test("buildAapSyncBatches marks turn truncated when assistant messages exceed cap", () => {
   const base = sampleSnapshot("thread-trunc");
   const extra = Array.from({ length: 66 }, (_, i) => ({
     id: `msg-extra-${i}`,
