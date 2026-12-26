@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import * as NodeCrypto from "node:crypto";
 import { MCP_PEER_LINK_SOFTWARE_ID, type AuthMcpClientAccess } from "@t3tools/contracts/auth";
+import { NonNegativeInt } from "@t3tools/contracts/baseSchemas";
 import { EnvironmentHttpApi } from "@t3tools/contracts/environmentHttp";
 import {
   OrchestrationV2GetTurnItemResult,
@@ -8,10 +9,17 @@ import {
   OrchestrationV2ThreadStreamItem,
 } from "@t3tools/contracts/orchestrationV2";
 import {
+  OrchestratorMcpFailure,
+  OrchestratorMcpThreadListResult,
+  OrchestratorMcpThreadReadPage,
+  OrchestratorMcpThreadReadResult,
+} from "@t3tools/contracts/orchestratorMcp";
+import {
   PEER_LINK_THREAD_HISTORY_ROUTE,
   PEER_LINK_THREAD_ITEM_ROUTE,
   PEER_LINK_THREAD_STREAM_ROUTE,
 } from "@t3tools/contracts/peerLink";
+import { Project } from "@t3tools/contracts/project";
 import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
@@ -27,6 +35,7 @@ const PeerHttpApi = HttpApi.make(EnvironmentHttpApi.identifier)
   .annotateMerge(EnvironmentHttpApi.annotations);
 
 const LINK_REDIRECT_URI = "http://127.0.0.1/t3code-peer-link";
+const MCP_PROTOCOL_VERSION = "2025-06-18";
 
 const decodeStreamItem = Schema.decodeUnknownSync(
   Schema.fromJsonString(Schema.toCodecJson(OrchestrationV2ThreadStreamItem)),
@@ -37,6 +46,76 @@ const decodeHistoryPage = Schema.decodeUnknownSync(
 const decodeItem = Schema.decodeUnknownSync(
   Schema.fromJsonString(Schema.toCodecJson(OrchestrationV2GetTurnItemResult)),
 );
+const decodeProject = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.toCodecJson(Project)));
+const decodeProjectList = Schema.decodeUnknownSync(
+  Schema.fromJsonString(
+    Schema.toCodecJson(
+      Schema.Struct({
+        projects: Schema.Array(Project),
+        nextCursor: Schema.NullOr(NonNegativeInt),
+      }),
+    ),
+  ),
+);
+const decodeThreadList = Schema.decodeUnknownSync(
+  Schema.fromJsonString(Schema.toCodecJson(OrchestratorMcpThreadListResult)),
+);
+const decodeThreadReadResult = Schema.decodeUnknownSync(
+  Schema.fromJsonString(Schema.toCodecJson(OrchestratorMcpThreadReadResult)),
+);
+const decodeThreadReadPage = Schema.decodeUnknownSync(
+  Schema.fromJsonString(Schema.toCodecJson(OrchestratorMcpThreadReadPage)),
+);
+const decodeMcpFailure = Schema.decodeUnknownSync(
+  Schema.fromJsonString(
+    Schema.Struct({
+      code: OrchestratorMcpFailure.fields.code,
+      message: Schema.String,
+    }),
+  ),
+);
+
+interface McpCallEnvelope {
+  readonly result?: {
+    readonly content: ReadonlyArray<{ readonly type: string; readonly text?: string }>;
+    readonly isError?: boolean;
+  };
+  readonly error?: { readonly code: number; readonly message: string };
+}
+
+async function callMcpTool(
+  origin: string,
+  token: string,
+  sessionId: string,
+  id: number,
+  name: string,
+  args: Record<string, unknown>,
+): Promise<{ readonly text: string; readonly isError: boolean }> {
+  const resp = await fetch(`${origin}/mcp`, {
+    method: "POST",
+    headers: {
+      accept: "application/json, text/event-stream",
+      authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+      "mcp-session-id": sessionId,
+      "mcp-protocol-version": MCP_PROTOCOL_VERSION,
+      "t3-mode-limit": "full-access/plan",
+    },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id,
+      method: "tools/call",
+      params: { name, arguments: args },
+    }),
+  });
+  assert.equal(resp.status, 200, `${name} failed with HTTP ${resp.status}`);
+  assert.ok(resp.headers.get("t3-link-expires-at"), `${name} missing t3-link-expires-at`);
+  const body = (await resp.json()) as McpCallEnvelope;
+  assert.equal(body.error, undefined, `${name} returned JSON-RPC error: ${JSON.stringify(body.error)}`);
+  assert.ok(body.result, `${name} returned no result`);
+  const text = body.result.content.map((part) => part.text ?? "").join("");
+  return { text, isError: body.result.isError === true };
+}
 
 async function readFirstSseDataFrame(url: string, token: string): Promise<string> {
   const controller = new AbortController();
@@ -165,23 +244,189 @@ export async function runAapPeerLinkInterop(input: AapPeerLinkInteropInput): Pro
     }).pipe(Effect.provide(FetchHttpClient.layer)),
   );
 
-  // Exercise /mcp JSON-RPC initialize + tools/call
-  const mcpResp = await fetch(`${origin}/mcp`, {
+  // Exercise /mcp JSON-RPC initialize -> notifications/initialized -> tools/list -> tools/call
+  const initResp = await fetch(`${origin}/mcp`, {
     method: "POST",
     headers: {
+      accept: "application/json, text/event-stream",
       authorization: `Bearer ${result.token}`,
       "content-type": "application/json",
       "t3-mode-limit": "full-access/plan",
     },
     body: JSON.stringify({
       jsonrpc: "2.0",
-      id: 1,
-      method: "tools/call",
-      params: { name: "aap_list_sessions", arguments: { limit: 10 } },
+      id: 0,
+      method: "initialize",
+      params: {
+        protocolVersion: MCP_PROTOCOL_VERSION,
+        capabilities: {},
+        clientInfo: { name: "t3code-peer", version: "1" },
+      },
     }),
   });
-  assert.equal(mcpResp.status, 200);
-  assert.ok(mcpResp.headers.get("t3-link-expires-at"));
+  assert.equal(initResp.status, 200);
+  const mcpSessionId = initResp.headers.get("mcp-session-id");
+  assert.ok(mcpSessionId, "missing mcp-session-id header");
+  assert.ok(initResp.headers.get("t3-link-expires-at"));
+
+  const notifyResp = await fetch(`${origin}/mcp`, {
+    method: "POST",
+    headers: {
+      accept: "application/json, text/event-stream",
+      authorization: `Bearer ${result.token}`,
+      "content-type": "application/json",
+      "mcp-session-id": mcpSessionId,
+      "mcp-protocol-version": MCP_PROTOCOL_VERSION,
+      "t3-mode-limit": "full-access/plan",
+    },
+    body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
+  });
+  assert.equal(notifyResp.status, 202);
+
+  const listToolsResp = await fetch(`${origin}/mcp`, {
+    method: "POST",
+    headers: {
+      accept: "application/json, text/event-stream",
+      authorization: `Bearer ${result.token}`,
+      "content-type": "application/json",
+      "mcp-session-id": mcpSessionId,
+      "mcp-protocol-version": MCP_PROTOCOL_VERSION,
+    },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+  });
+  assert.equal(listToolsResp.status, 200);
+  const toolsBody = (await listToolsResp.json()) as {
+    readonly result?: { readonly tools: ReadonlyArray<{ readonly name: string }> };
+  };
+  const toolNames = new Set((toolsBody.result?.tools ?? []).map((t) => t.name));
+  for (const requiredTool of [
+    "t3_project_list",
+    "t3_project_read",
+    "t3_thread_list",
+    "t3_thread_read",
+    "aap_list_sessions",
+    "aap_get_session",
+    "aap_get_delegations",
+  ]) {
+    assert.ok(toolNames.has(requiredTool), `missing advertised tool ${requiredTool}`);
+  }
+
+  // Native T3 read-only peer-forwarding tools decoded with T3 Code's actual Effect Schemas
+  const aapSessionsCall = await callMcpTool(
+    origin,
+    result.token,
+    mcpSessionId,
+    2,
+    "aap_list_sessions",
+    { limit: 10 },
+  );
+  assert.equal(aapSessionsCall.isError, false);
+
+  const projectListCall = await callMcpTool(
+    origin,
+    result.token,
+    mcpSessionId,
+    3,
+    "t3_project_list",
+    { limit: 20 },
+  );
+  assert.equal(projectListCall.isError, false);
+  const projectList = decodeProjectList(projectListCall.text);
+  assert.equal(projectList.projects.length, 1);
+  const boundProject = projectList.projects[0]!;
+
+  const projectReadCall = await callMcpTool(
+    origin,
+    result.token,
+    mcpSessionId,
+    4,
+    "t3_project_read",
+    { projectId: boundProject.id },
+  );
+  assert.equal(projectReadCall.isError, false);
+  const readProject = decodeProject(projectReadCall.text);
+  assert.equal(readProject.id, boundProject.id);
+
+  const threadListCall = await callMcpTool(
+    origin,
+    result.token,
+    mcpSessionId,
+    5,
+    "t3_thread_list",
+    { projectId: boundProject.id, limit: 20 },
+  );
+  assert.equal(threadListCall.isError, false);
+  const threadList = decodeThreadList(threadListCall.text);
+  assert.ok(
+    threadList.threads.some((t) => t.threadId === input.threadId),
+    `expected thread ${input.threadId} in t3_thread_list`,
+  );
+
+  // PeerForwarding.ts newest-page read (beforePosition: Number.MAX_SAFE_INTEGER)
+  const threadReadNewestCall = await callMcpTool(
+    origin,
+    result.token,
+    mcpSessionId,
+    6,
+    "t3_thread_read",
+    { threadId: input.threadId, beforePosition: Number.MAX_SAFE_INTEGER, limit: 10 },
+  );
+  assert.equal(threadReadNewestCall.isError, false);
+  const threadReadNewest = decodeThreadReadResult(threadReadNewestCall.text);
+  decodeThreadReadPage(threadReadNewestCall.text);
+  assert.equal(threadReadNewest.thread.threadId, input.threadId);
+  assert.ok(threadReadNewest.items.length >= 1);
+
+  // Activity view from start (afterPosition: -1)
+  const threadReadActivityCall = await callMcpTool(
+    origin,
+    result.token,
+    mcpSessionId,
+    7,
+    "t3_thread_read",
+    { threadId: input.threadId, afterPosition: -1, view: "activity", limit: 20 },
+  );
+  assert.equal(threadReadActivityCall.isError, false);
+  const threadReadActivity = decodeThreadReadResult(threadReadActivityCall.text);
+  assert.ok(threadReadActivity.items.length >= 1);
+
+  // Single-item text slice (itemId + textOffset + maxCharsPerItem)
+  const sliceTargetId = threadReadActivity.items[0]!.itemId;
+  const threadReadSliceCall = await callMcpTool(
+    origin,
+    result.token,
+    mcpSessionId,
+    8,
+    "t3_thread_read",
+    { threadId: input.threadId, itemId: sliceTargetId, textOffset: 0, maxCharsPerItem: 5 },
+  );
+  assert.equal(threadReadSliceCall.isError, false);
+  const threadReadSlice = decodeThreadReadResult(threadReadSliceCall.text);
+  assert.equal(threadReadSlice.items.length, 1);
+
+  // Missing thread returns OrchestratorMcpFailure code "thread_not_found"
+  const missingThreadCall = await callMcpTool(
+    origin,
+    result.token,
+    mcpSessionId,
+    9,
+    "t3_thread_read",
+    { threadId: NodeCrypto.randomUUID() },
+  );
+  assert.equal(missingThreadCall.isError, true);
+  assert.equal(decodeMcpFailure(missingThreadCall.text).code, "thread_not_found");
+
+  // Mutating tool returns OrchestratorMcpFailure code "capability_denied"
+  const refusedWriteCall = await callMcpTool(
+    origin,
+    result.token,
+    mcpSessionId,
+    10,
+    "t3_thread_send",
+    { threadId: input.threadId, message: "should be refused" },
+  );
+  assert.equal(refusedWriteCall.isError, true);
+  assert.equal(decodeMcpFailure(refusedWriteCall.text).code, "capability_denied");
 
   // Exercise /api/links/thread/stream (snapshot + ifSnapshotMatches -> synchronized)
   const snapRaw = await readFirstSseDataFrame(
