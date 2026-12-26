@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import * as NodeCrypto from "node:crypto";
 import { MCP_PEER_LINK_SOFTWARE_ID, type AuthMcpClientAccess } from "@t3tools/contracts/auth";
-import { NonNegativeInt } from "@t3tools/contracts/baseSchemas";
+import { NonNegativeInt, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { EnvironmentHttpApi } from "@t3tools/contracts/environmentHttp";
 import {
   OrchestrationV2GetTurnItemResult,
@@ -9,10 +9,12 @@ import {
   OrchestrationV2ThreadStreamItem,
 } from "@t3tools/contracts/orchestrationV2";
 import {
+  OrchestratorMcpCapabilitiesResult,
   OrchestratorMcpFailure,
   OrchestratorMcpThreadListResult,
   OrchestratorMcpThreadReadPage,
   OrchestratorMcpThreadReadResult,
+  OrchestratorMcpThreadWaitResult,
 } from "@t3tools/contracts/orchestratorMcp";
 import {
   PEER_LINK_THREAD_HISTORY_ROUTE,
@@ -20,6 +22,7 @@ import {
   PEER_LINK_THREAD_STREAM_ROUTE,
 } from "@t3tools/contracts/peerLink";
 import { Project } from "@t3tools/contracts/project";
+import { OrchestrationThreadSearchMatch } from "@t3tools/contracts/threadSearch";
 import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
@@ -65,6 +68,34 @@ const decodeThreadReadResult = Schema.decodeUnknownSync(
 );
 const decodeThreadReadPage = Schema.decodeUnknownSync(
   Schema.fromJsonString(Schema.toCodecJson(OrchestratorMcpThreadReadPage)),
+);
+const decodeCapabilities = Schema.decodeUnknownSync(
+  Schema.fromJsonString(Schema.toCodecJson(OrchestratorMcpCapabilitiesResult)),
+);
+const decodeThreadSearch = Schema.decodeUnknownSync(
+  Schema.fromJsonString(
+    Schema.toCodecJson(
+      Schema.Struct({
+        currentThreadId: Schema.optional(Schema.NullOr(ThreadId)),
+        matches: Schema.Array(
+          Schema.Struct({
+            threadId: OrchestrationThreadSearchMatch.fields.threadId,
+            projectId: OrchestrationThreadSearchMatch.fields.projectId,
+            title: Schema.String,
+            link: Schema.optional(Schema.String),
+            source: Schema.Literals(["title", "user", "assistant"]),
+            snippet: Schema.optional(OrchestrationThreadSearchMatch.fields.snippet),
+            messageCreatedAt: Schema.optional(
+              OrchestrationThreadSearchMatch.fields.messageCreatedAt,
+            ),
+          }),
+        ),
+      }),
+    ),
+  ),
+);
+const decodeThreadWait = Schema.decodeUnknownSync(
+  Schema.fromJsonString(Schema.toCodecJson(OrchestratorMcpThreadWaitResult)),
 );
 const decodeMcpFailure = Schema.decodeUnknownSync(
   Schema.fromJsonString(
@@ -300,10 +331,13 @@ export async function runAapPeerLinkInterop(input: AapPeerLinkInteropInput): Pro
   };
   const toolNames = new Set((toolsBody.result?.tools ?? []).map((t) => t.name));
   for (const requiredTool of [
+    "orchestrator_capabilities",
     "t3_project_list",
     "t3_project_read",
     "t3_thread_list",
     "t3_thread_read",
+    "t3_thread_search",
+    "t3_thread_wait",
     "aap_list_sessions",
     "aap_get_session",
     "aap_get_delegations",
@@ -312,6 +346,19 @@ export async function runAapPeerLinkInterop(input: AapPeerLinkInteropInput): Pro
   }
 
   // Native T3 read-only peer-forwarding tools decoded with T3 Code's actual Effect Schemas
+  const capsCall = await callMcpTool(
+    origin,
+    result.token,
+    mcpSessionId,
+    11,
+    "orchestrator_capabilities",
+    {},
+  );
+  assert.equal(capsCall.isError, false);
+  const caps = decodeCapabilities(capsCall.text);
+  assert.equal(caps.providers.length, 0);
+  assert.equal(caps.features.incrementalThreadRead, true);
+  assert.equal(caps.features.threadManagement, false);
   const aapSessionsCall = await callMcpTool(
     origin,
     result.token,
@@ -403,6 +450,36 @@ export async function runAapPeerLinkInterop(input: AapPeerLinkInteropInput): Pro
   assert.equal(threadReadSliceCall.isError, false);
   const threadReadSlice = decodeThreadReadResult(threadReadSliceCall.text);
   assert.equal(threadReadSlice.items.length, 1);
+
+  // Search bound project threads by title
+  const titleQuery = threadReadNewest.thread.title.slice(0, 8).trim() || "Session";
+  const threadSearchCall = await callMcpTool(
+    origin,
+    result.token,
+    mcpSessionId,
+    12,
+    "t3_thread_search",
+    { query: titleQuery, projectId: boundProject.id, limit: 10 },
+  );
+  assert.equal(threadSearchCall.isError, false);
+  const threadSearch = decodeThreadSearch(threadSearchCall.text);
+  assert.ok(
+    threadSearch.matches.some((m) => m.threadId === input.threadId),
+    `expected thread ${input.threadId} in t3_thread_search`,
+  );
+
+  // Non-blocking thread wait status check
+  const threadWaitCall = await callMcpTool(
+    origin,
+    result.token,
+    mcpSessionId,
+    13,
+    "t3_thread_wait",
+    { threadId: input.threadId },
+  );
+  assert.equal(threadWaitCall.isError, false);
+  const threadWait = decodeThreadWait(threadWaitCall.text);
+  assert.equal(threadWait.threadId, input.threadId);
 
   // Missing thread returns OrchestratorMcpFailure code "thread_not_found"
   const missingThreadCall = await callMcpTool(
