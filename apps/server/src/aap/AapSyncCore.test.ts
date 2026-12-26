@@ -293,3 +293,36 @@ void test("buildAapSyncBatches marks turn truncated when assistant messages exce
   assert.equal(turn.messages.length, 64);
   assert.equal(turn.truncated, true);
 });
+
+void test("sanitizes workspace_ref branch control chars and rejects malformed SPKI header", () => {
+  const base = sampleSnapshot("thread-ctrl");
+  const batches = buildAapSyncBatches(
+    { ...base, branch: "feat/\r\nmain\x00test" },
+    1,
+    0,
+    "full_encrypted",
+  );
+  assert.equal(batches[0]!.workspace_ref?.branch, "feat/maintest");
+
+  const badCfg = loadAapSyncConfigFromEnv({
+    AAP_SYNC_ENABLED: "true",
+    AAP_SYNC_API_URL: "http://127.0.0.1:8080",
+    AAP_SYNC_ORG_ID: "org-1",
+    AAP_SYNC_PROJECT_ID: "proj-1",
+    AAP_SYNC_DEVICE_ID: "dev-1",
+    AAP_SYNC_TOKEN: "tok",
+    AAP_SYNC_SPKI_HEADER: "not-hex",
+  });
+  assert.equal(badCfg, null);
+
+  const okCfg = loadAapSyncConfigFromEnv({
+    AAP_SYNC_ENABLED: "true",
+    AAP_SYNC_API_URL: "http://127.0.0.1:8080",
+    AAP_SYNC_ORG_ID: "org-1",
+    AAP_SYNC_PROJECT_ID: "proj-1",
+    AAP_SYNC_DEVICE_ID: "dev-1",
+    AAP_SYNC_TOKEN: "tok",
+    AAP_SYNC_SPKI_HEADER: "A".repeat(64),
+  });
+  assert.equal(okCfg?.spkiHeader, "a".repeat(64));
+});

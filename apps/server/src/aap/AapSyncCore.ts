@@ -262,6 +262,17 @@ function isValidBaseUrl(raw: string): boolean {
   }
 }
 
+const SPKI_HEX_RE = /^[0-9a-f]{64}$/i;
+
+function stripAsciiControl(raw: string): string {
+  let out = "";
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code >= 0x20 && code !== 0x7f) out += raw[i]!;
+  }
+  return out.trim();
+}
+
 export function loadAapSyncConfigFromEnv(
   env: Readonly<Record<string, string | undefined>> = process.env,
   defaultStateFile = NodePath.join(process.env.HOME ?? ".", ".t3", "aap-sync-state.json"),
@@ -274,6 +285,10 @@ export function loadAapSyncConfigFromEnv(
   const deviceId = (env.AAP_SYNC_DEVICE_ID ?? env.AAP_BRIDGE_DEVICE_ID ?? "").trim();
   const token = (env.AAP_SYNC_TOKEN ?? env.AAP_BRIDGE_TOKEN ?? "").trim();
   const origin = (env.AAP_SYNC_ORIGIN ?? env.AAP_BRIDGE_ORIGIN ?? "http://localhost:5173").trim();
+  const rawSpki = (env.AAP_SYNC_SPKI_HEADER ?? env.AAP_BRIDGE_SPKI_HEADER ?? "").trim();
+  if (rawSpki && !SPKI_HEX_RE.test(rawSpki)) {
+    return null;
+  }
   if (
     !apiUrl ||
     !orgId ||
@@ -296,7 +311,7 @@ export function loadAapSyncConfigFromEnv(
     deviceId,
     token,
     origin,
-    spkiHeader: env.AAP_SYNC_SPKI_HEADER ?? env.AAP_BRIDGE_SPKI_HEADER,
+    spkiHeader: rawSpki ? rawSpki.toLowerCase() : undefined,
     clientCertPemPath: env.AAP_SYNC_CLIENT_CERT_PEM ?? env.AAP_BRIDGE_CLIENT_CERT_PEM,
     serverCaPemPath: env.AAP_SYNC_SERVER_CA_PEM ?? env.AAP_BRIDGE_SERVER_CA_PEM,
     syncMode,
@@ -442,6 +457,7 @@ export function buildAapSyncBatches(
   pendingItems.sort((a, b) => a.client_seq - b.client_seq);
 
   const titleClean = truncateUtf8(redactSensitiveText(snapshot.title).text, MAX_AAP_TITLE_BYTES).text;
+  const cleanBranch = snapshot.branch ? stripAsciiControl(snapshot.branch).slice(0, 200) : "";
   const base = {
     client_kind: "t3code" as const,
     external_session_id: snapshot.threadId.slice(0, 200),
@@ -451,9 +467,9 @@ export function buildAapSyncBatches(
     title: titleClean || null,
     credential_source: "local_byos" as const,
     workspace_ref:
-      snapshot.branch || snapshot.isWorktree
+      cleanBranch || snapshot.isWorktree
         ? {
-            ...(snapshot.branch ? { branch: snapshot.branch.slice(0, 200) } : {}),
+            ...(cleanBranch ? { branch: cleanBranch } : {}),
             is_worktree: snapshot.isWorktree,
           }
         : null,
