@@ -14,3 +14,14 @@ Future Vitest tests in that directory must be separated or the selector revised.
 Test the split with both path styles, duplicates, neighboring directories and
 existing CI scripts. Run the real tests and a temporary failing Node assertion
 to check the exit status. Verify the affected branch with check:changed.
+
+## Follow-up after restoring the checker
+
+The focused server check reported 82 diagnostics, including Node import
+conventions and clock-dependent fixtures. Knip also found private helpers
+exported from AapSyncCore and AapCommandRelay. Use the repository's namespace
+imports, keep node:test assertions active, remove the HTTP test override,
+use a fixed approval clock, and limit helper visibility to their source file.
+Preserve runtime deadlines and device policy. Check all six suites and inspect
+remaining diagnostics separately. A full server typecheck hit the local memory
+guard, so check the three previously reported files in a smaller project.
