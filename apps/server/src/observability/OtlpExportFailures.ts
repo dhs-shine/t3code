@@ -1,13 +1,40 @@
 import type { OtlpSignal } from "@t3tools/contracts/server";
+import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Metric from "effect/Metric";
 import * as HttpClient from "effect/http/HttpClient";
 import type * as HttpBody from "effect/http/HttpBody";
+import type * as OtlpMetrics from "effect/observability/OtlpMetrics";
 import * as OtlpSerialization from "effect/observability/OtlpSerialization";
 
 import { otlpExportAttemptFailuresTotal } from "./Metrics.ts";
+
+const aapResourceKeys = new Set([
+  "service.name",
+  "service.version",
+  "service.instance.id",
+  "service.namespace",
+  "deployment.environment",
+  "deployment.environment.name",
+  "telemetry.sdk.name",
+  "telemetry.sdk.version",
+  "telemetry.sdk.language",
+]);
+
+function projectAapResource(data: OtlpMetrics.MetricsData): OtlpMetrics.MetricsData {
+  return {
+    ...data,
+    resourceMetrics: data.resourceMetrics.map((group) => ({
+      ...group,
+      resource: {
+        ...group.resource,
+        attributes: group.resource.attributes.filter(({ key }) => aapResourceKeys.has(key)),
+      },
+    })),
+  };
+}
 
 /**
  * Re-provides the HttpClient and OtlpSerialization one OTLP exporter uses, counting its failed
@@ -20,6 +47,12 @@ export const layer = (signal: OtlpSignal) =>
       const context = yield* Effect.context<never>();
       const client = yield* HttpClient.HttpClient;
       const serialization = yield* OtlpSerialization.OtlpSerialization;
+      const projectResource =
+        signal === "metrics" &&
+        (yield* Config.Boolean("T3CODE_AAP_OTLP_METRICS").pipe(
+          Config.orElse(() => Config.succeed(false)),
+        ));
+      const decode = serialization.partialSuccess;
       const failures = (reason: string) =>
         Metric.withAttributes(otlpExportAttemptFailuresTotal, { signal, reason });
       // Encoding runs synchronously inside the exporter, before any request exists.
@@ -46,7 +79,20 @@ export const layer = (signal: OtlpSignal) =>
       ).pipe(
         Context.add(OtlpSerialization.OtlpSerialization, {
           traces: counted(serialization.traces),
-          metrics: counted(serialization.metrics),
+          metrics: counted((data: OtlpMetrics.MetricsData) =>
+            serialization.metrics(projectResource ? projectAapResource(data) : data),
+          ),
+          ...(decode
+            ? {
+                partialSuccess: (body: Uint8Array) => {
+                  const ack = decode(body);
+                  return {
+                    rejected: ack.rejected,
+                    message: ack.message ? "Collector reported a warning" : "",
+                  };
+                },
+              }
+            : {}),
           logs: counted(serialization.logs),
         }),
       );
