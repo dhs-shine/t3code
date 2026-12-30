@@ -35,3 +35,12 @@ when spread into the shared change request. Keep the inferred literal unions
 with const assertions on those two objects only. Unsupported values must still
 omit the property. Run package tsc and both provider and JSON tests. Check
 WorkflowStore separately using the server's own compiler configuration.
+
+## WorkflowStore follow-up
+
+The server compiler reproduces TS2769 at stepEnded in WorkflowStore.ts.
+Effect.andThen receives either a SQL statement returning rows or Effect.void.
+The pause reset has no RETURNING clause and its result is unused. Discard
+only that statement's success value with Effect.asVoid. Preserve failure
+propagation, the existing transaction, paused-run guard and completed-only
+condition. Run the focused typecheck and WorkflowStore tests.
