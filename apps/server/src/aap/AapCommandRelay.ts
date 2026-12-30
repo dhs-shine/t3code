@@ -41,7 +41,15 @@ export function commandConfig(env: NodeJS.ProcessEnv = process.env) {
       !validId(provider) ||
       !validId(model) ||
       extra.length ||
-      !["codex", "claude_code", "cline", "generic_acp", "pi"].includes(provider)
+      ![
+        "codex",
+        "claude_code",
+        "claudeAgent",
+        "cline",
+        "generic_acp",
+        "pi",
+        "antigravity",
+      ].includes(provider)
     )
       return null;
     const models = providers.get(provider) ?? [];

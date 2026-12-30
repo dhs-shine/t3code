@@ -153,3 +153,20 @@ void test("executor enforces thread state, project, mode, workspace, provider an
     assert.equal(interrupts.length, 0);
   }
 });
+
+void test("launch preserves the configured built-in provider instance", async () => {
+  for (const id of ["claudeAgent", "antigravity"]) {
+    const { launches, run } = makeServices(null);
+    await run(
+      makeCommand({
+        kind: "launch",
+        external_session_id: null,
+        model_selection: { provider_instance_id: id, model: "model" },
+      }),
+    );
+    assert.deepEqual((launches[0] as { modelSelection: unknown }).modelSelection, {
+      instanceId: id,
+      model: "model",
+    });
+  }
+});

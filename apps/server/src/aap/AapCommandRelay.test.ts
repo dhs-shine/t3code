@@ -143,3 +143,16 @@ test("unauthorized upgrade halts reconnection", async () => {
     server.close();
   }
 });
+
+test("built-in Claude and Antigravity IDs require exact local provider/model grants", async () => {
+  for (const id of ["claudeAgent", "antigravity"]) {
+    const config = commandConfig({ ...env, AAP_SYNC_ALLOWED_MODELS: id + ":model" })!;
+    assert.equal(JSON.parse(config.caps).providers[0].provider_instance_id, id);
+    const receive = receiver(config, async (c) => ({ thread: c.external_session_id! }));
+    const send = (provider_instance_id: string, model: string) =>
+      receive(JSON.stringify({ ...frame, model_selection: { provider_instance_id, model } }));
+    assert.equal((await send("generic_acp", "model"))?.status, "rejected");
+    assert.equal((await send(id, "other"))?.status, "rejected");
+    assert.equal((await send(id, "model"))?.status, "accepted");
+  }
+});
