@@ -28,6 +28,7 @@ export function openRelay(
   url: URL,
   warn: (message: string) => void,
   command?: { caps: string; receive: (raw: string) => Promise<unknown> },
+  approvals?: { receive(raw: string): Promise<void>; clear(): void },
 ) {
   const name = command ? "command" : "live";
   let stopped = false,
@@ -70,8 +71,16 @@ export function openRelay(
       if (command) ws.send(command.caps);
     };
     ws.onmessage = (event) => {
-      if (!command || stopped || ws !== active || typeof event.data !== "string") {
+      if (stopped || ws !== active || typeof event.data !== "string") {
         ws.close();
+        return;
+      }
+      if (!command) {
+        if (!approvals) ws.close();
+        else
+          void approvals
+            .receive(event.data)
+            .catch(() => warn("AAP one-shot approval was not applied"));
         return;
       }
       void command
@@ -92,6 +101,7 @@ export function openRelay(
       if (!stopped) warn(`AAP ${name} relay connection failed`);
     };
     ws.onclose = () => {
+      approvals?.clear();
       clearTimeout(deadline);
       if (!stopped)
         timer = setTimeout(

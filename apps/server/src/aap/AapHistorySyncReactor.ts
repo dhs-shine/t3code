@@ -8,6 +8,8 @@ import * as Stream from "effect/Stream";
 
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import { approvalQueue, approvalResponder } from "./AapApprovals.ts";
+import { commandConfig } from "./AapCommandRelay.ts";
 import { startLive } from "./AapLiveDeltas.ts";
 import { forkParked } from "../serverActivation.ts";
 import {
@@ -51,6 +53,9 @@ const make = Effect.gen(function* () {
             (delegationId) =>
               ({
                 threadId: thread.id,
+                ...(thread.archivedAt === null && thread.linkOrigin === undefined
+                  ? { approvalProject: thread.projectId }
+                  : {}),
                 title: thread.title,
                 provider: thread.providerInstanceId,
                 model: thread.modelSelection.model,
@@ -100,7 +105,17 @@ const make = Effect.gen(function* () {
       const warn = (msg: string) => {
         void Effect.runPromise(Effect.logWarning(msg));
       };
-      const live = startLive(config, warn);
+      const commands =
+        process.env.AAP_SYNC_REMOTE_APPROVALS === "true" && config.syncMode === "full_encrypted"
+          ? commandConfig()
+          : null;
+      const approvals = commands
+        ? approvalQueue(
+            commands,
+            approvalResponder(engine, projections, config.redactSecretValues ?? []),
+          )
+        : undefined;
+      const live = startLive(config, warn, undefined, approvals);
       const scheduler = new AapHistorySyncScheduler(
         config,
         (threadId) => Effect.runPromise(loadSnapshot(threadId)),

@@ -1,9 +1,11 @@
+import type { approvalQueue } from "./AapApprovals.ts";
 import { openRelay, relayUrl } from "./AapRelaySocket.ts";
 import {
   deterministicUuidV5,
   redactSensitiveText,
   truncateUtf8,
   type AapSyncConfig,
+  type AapSyncThreadSnapshot,
 } from "./AapSyncCore.ts";
 
 type Update = {
@@ -39,6 +41,7 @@ function safeText(update: Update, secrets: readonly string[]) {
 export function liveDeltas(
   socket: { send: (data: string) => boolean; stop: () => void },
   secrets: readonly string[],
+  approvals?: ReturnType<typeof approvalQueue>,
 ) {
   const cursors = new Map<string, Cursor>();
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -72,7 +75,12 @@ export function liveDeltas(
     }
   }
   return {
-    grant(thread: string, run: string | null, receipt?: Record<string, unknown>) {
+    grant(
+      thread: string,
+      run: string | null,
+      receipt?: Record<string, unknown>,
+      snapshot?: AapSyncThreadSnapshot,
+    ) {
       const session = receipt?.session_id;
       const mode = receipt?.effective_sync_mode;
       if (
@@ -82,12 +90,20 @@ export function liveDeltas(
         !uuid.test(session) ||
         (mode !== "full_encrypted" && mode !== "transcript_only")
       ) {
+        approvals?.clear(thread);
         cursors.delete(thread);
         return;
       }
+      if (mode === "full_encrypted" && snapshot)
+        approvals?.sync(thread, session, run, snapshot, socket.send);
+      else approvals?.clear(thread);
       const prev = cursors.get(thread);
       if (prev?.run === run && prev.session === session) return;
-      if (!prev && cursors.size >= 64) cursors.delete(cursors.keys().next().value!);
+      if (!prev && cursors.size >= 64) {
+        const oldest = cursors.keys().next().value!;
+        approvals?.clear(oldest);
+        cursors.delete(oldest);
+      }
       cursors.set(thread, {
         session,
         run,
@@ -115,6 +131,7 @@ export function liveDeltas(
       if (stopped) return;
       stopped = true;
       clearTimeout(timer);
+      approvals?.clear();
       cursors.clear();
       socket.stop();
     },
@@ -125,12 +142,17 @@ export function startLive(
   config: AapSyncConfig,
   warn: (msg: string) => void,
   enabled = process.env.AAP_SYNC_LIVE_DELTAS === "true",
+  approvals?: ReturnType<typeof approvalQueue>,
 ) {
   if (!enabled || config.syncMode === "metadata_only") return;
   const url = relayUrl(config);
   if (!url) return;
   try {
-    return liveDeltas(openRelay(config, url, warn), config.redactSecretValues ?? []);
+    return liveDeltas(
+      openRelay(config, url, warn, undefined, approvals),
+      config.redactSecretValues ?? [],
+      approvals,
+    );
   } catch {
     warn("AAP live relay unavailable");
     return;

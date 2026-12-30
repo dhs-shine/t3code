@@ -70,6 +70,7 @@ export interface AapSyncSnapshotSubagent {
 }
 
 export interface AapSyncThreadSnapshot {
+  readonly approvalProject?: string;
   readonly threadId: string;
   readonly title: string;
   readonly provider: string;
@@ -691,7 +692,12 @@ export async function pushAapSyncBatch(
 }
 
 interface LiveObserver {
-  grant(thread: string, run: string | null, receipt?: Record<string, unknown>): void;
+  grant(
+    thread: string,
+    run: string | null,
+    receipt?: Record<string, unknown>,
+    snapshot?: AapSyncThreadSnapshot,
+  ): void;
   stop(): void;
 }
 
@@ -845,7 +851,7 @@ export class AapHistorySyncScheduler {
               threadSucceeded && !snapshot.deleted
                 ? snapshot.runs.findLast((r) => mapTurnStatus(r.status) === "running")
                 : undefined;
-            this.#live.grant(threadId, active?.id ?? null, receipt);
+            this.#live.grant(threadId, active?.id ?? null, receipt, snapshot);
           }
           if (threadSucceeded) {
             this.#retryAttempts.delete(threadId);
