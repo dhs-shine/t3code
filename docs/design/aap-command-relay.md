@@ -15,3 +15,7 @@ The device uses the sync session and client certificate. Header-based device ide
 - Allow up to 5 seconds of positive clock skew when checking the 60-second command lifetime ceiling (`expires_at <= now + 65s`) so minor DB-to-laptop drift does not reject freshly issued commands as `expired`, while still blocking far-future expiries and rejecting already-expired commands (`expires_at <= now`).
 - Ignore late `command_ack` sends when the relay has been stopped or superseded while an operation was in flight.
 - Add direct unit tests for `AapCommandReactor.executor` covering `launch`, `send`, `interrupt`, deterministic IDs, and every local thread/policy guard.
+
+## Built-in provider IDs
+
+The AAP contract in docs/design/t3-provider-policy.md keeps model and instance IDs unchanged. The previous AapCommandRelay.commandConfig rejected T3's built-in claudeAgent and antigravity IDs. Accept these exact IDs in AAP_SYNC_ALLOWED_MODELS, retaining the explicit project, model, thread and runtime checks. AAP separately requires the claude_code or antigravity policy. Test that generic_acp or a different model cannot select Antigravity, and verify the selected ID reaches the launch service. Removing a pair or restarting with intake disabled revokes the local setting.
