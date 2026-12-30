@@ -25,3 +25,13 @@ use a fixed approval clock, and limit helper visibility to their source file.
 Preserve runtime deadlines and device policy. Check all six suites and inspect
 remaining diagnostics separately. A full server typecheck hit the local memory
 guard, so check the three previously reported files in a smaller project.
+
+## Existing server type errors tracked by #635
+
+A single-threaded typecheck of packages/source-control-tanstack-source confirms
+three errors. The object literals in visibilityOf (tanStackSourceJson.ts)
+and toSummary (TanStackSourcePullRequestProvider.ts) widen checked strings
+when spread into the shared change request. Keep the inferred literal unions
+with const assertions on those two objects only. Unsupported values must still
+omit the property. Run package tsc and both provider and JSON tests. Check
+WorkflowStore separately using the server's own compiler configuration.
