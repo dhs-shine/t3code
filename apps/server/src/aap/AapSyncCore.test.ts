@@ -10,6 +10,7 @@ import {
   buildAapSyncBatches,
   deterministicUuidV5,
   loadAapSyncConfigFromEnv,
+  pushAapSyncBatch,
   redactSensitiveText,
   type AapSyncConfig,
   type AapSyncThreadSnapshot,
@@ -467,3 +468,73 @@ void test("history attributes AAP user messages to the web and preserves local t
   assert.equal(origin("user"), "remote_web");
   assert.equal(origin("assistant"), "local_ui");
 });
+
+void test(
+  "history HTTP receipts enforce a byte cap and preserve terminal status without following redirects",
+  { timeout: 10000 },
+  async () => {
+    const cap = 256 * 1024;
+    const valid = JSON.stringify({ server_acked_seq: 7 });
+    let response: (res: NodeHttp.ServerResponse) => void = () => {};
+    let requests = 0;
+    const server = NodeHttp.createServer((req, res) => {
+      requests++;
+      req.resume();
+      response(res);
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const addr = server.address();
+      assert.ok(addr && typeof addr === "object");
+      const cfg = loadAapSyncConfigFromEnv({
+        AAP_SYNC_ENABLED: "true",
+        AAP_SYNC_API_URL: "http://127.0.0.1:" + addr.port,
+        AAP_SYNC_ORG_ID: "org",
+        AAP_SYNC_PROJECT_ID: "project",
+        AAP_SYNC_DEVICE_ID: "device",
+        AAP_SYNC_TOKEN: "test-session",
+      })!;
+      const batch = buildAapSyncBatches(sampleSnapshot("http"), 1, 0, "full_encrypted")[0]!;
+      const send = () => pushAapSyncBatch(cfg, batch);
+      response = (res) => res.end(valid.padEnd(cap));
+      assert.equal((await send()).body.server_acked_seq, 7);
+      response = (res) => {
+        res.write(valid);
+        res.end(" ".repeat(cap));
+      };
+      await assert.rejects(send(), /limit/);
+      response = (res) =>
+        res.end(JSON.stringify({ server_acked_seq: 1, body: "한".repeat(90000) }));
+      await assert.rejects(send(), /limit/);
+      for (const body of [
+        "null",
+        "[]",
+        "{",
+        "{}",
+        '{"server_acked_seq":-1}',
+        '{"server_acked_seq":"7"}',
+      ]) {
+        response = (res) => res.end(body);
+        await assert.rejects(send(), /receipt/);
+      }
+      response = (res) => {
+        res.writeHead(200, { "content-length": 100 });
+        res.end(valid);
+        res.socket?.destroySoon();
+      };
+      await assert.rejects(send());
+      for (const status of [302, 403, 410, 503]) {
+        const count = requests;
+        response = (res) => {
+          res.writeHead(status, { location: "/other" });
+          res.flushHeaders();
+        };
+        assert.equal((await send()).status, status);
+        assert.equal(requests, count + 1);
+      }
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
+  },
+);

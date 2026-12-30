@@ -632,6 +632,8 @@ export function buildAapSyncBatches(
   return batches;
 }
 
+const MAX_RECEIPT_BYTES = 256 * 1024;
+
 export async function pushAapSyncBatch(
   config: AapSyncConfig,
   batch: AapSyncBatch,
@@ -666,25 +668,58 @@ export async function pushAapSyncBatch(
       {
         method: "POST",
         headers,
-        timeout: 30_000,
+        signal: AbortSignal.timeout(30_000),
         ...tlsOptions,
       },
       (res) => {
+        const status = res.statusCode ?? 0;
+        res.on("error", () => reject(new Error("AAP sync receipt interrupted")));
+        if (status !== 200) {
+          resolve({ status, body: {} });
+          res.destroy();
+          return;
+        }
+        let size = 0;
         const chunks: Buffer[] = [];
-        res.on("data", (chunk: Buffer) => chunks.push(chunk));
-        res.on("end", () => {
-          const text = Buffer.concat(chunks).toString("utf8");
-          let parsed: Record<string, unknown> = {};
-          try {
-            parsed = JSON.parse(text) as Record<string, unknown>;
-          } catch {
-            parsed = { error: text.slice(0, 200) };
+        const tooLarge = () => {
+          reject(new Error("AAP sync receipt exceeded byte limit"));
+          res.destroy();
+        };
+        if (Number(res.headers["content-length"]) > MAX_RECEIPT_BYTES) {
+          tooLarge();
+          return;
+        }
+        res.on("data", (chunk: Buffer) => {
+          size += chunk.byteLength;
+          if (size > MAX_RECEIPT_BYTES) {
+            tooLarge();
+            return;
           }
-          resolve({ status: res.statusCode ?? 0, body: parsed });
+          chunks.push(chunk);
+        });
+        res.on("end", () => {
+          try {
+            const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<
+              string,
+              unknown
+            >;
+            const seq = body?.server_acked_seq;
+            if (
+              typeof seq === "number" &&
+              Number.isSafeInteger(seq) &&
+              seq >= 0 &&
+              (body.batch_id === undefined || body.batch_id === batch.batch_id)
+            ) {
+              resolve({ status, body });
+              return;
+            }
+          } catch {
+            // A malformed response may contain private content. Never echo it.
+          }
+          reject(new Error("Invalid AAP sync receipt"));
         });
       },
     );
-    req.on("timeout", () => req.destroy(new Error("AAP sync request timed out")));
     req.on("error", reject);
     req.write(payload);
     req.end();
@@ -804,8 +839,8 @@ export class AapHistorySyncScheduler {
             if (this.#halted) return;
             if (res.status === 200) {
               receipt = res.body;
-              const serverAcked = Number(res.body.server_acked_seq ?? 0);
-              if (Number.isFinite(serverAcked)) {
+              const serverAcked = res.body.server_acked_seq;
+              if (typeof serverAcked === "number") {
                 this.#state.ackedSeqs[threadId] = Math.max(
                   this.#state.ackedSeqs[threadId] ?? 0,
                   serverAcked,
