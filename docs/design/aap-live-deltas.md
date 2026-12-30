@@ -1,0 +1,7 @@
+# AAP live assistant deltas
+
+2026-12-31. The fork tracks origin/feat/aap-command-relay and origin/feat/aap-server-sync separately. Fetch those refs explicitly on single-branch clones. Compare upstream main in an isolated merge candidate before updating either integration branch. Keep AAP changes scoped to the fork.
+
+The history reactor omits progress events. For AAP_SYNC_LIVE_DELTAS=true with authenticated history sync, observe message.updated on streamDomainEvents in a separate scoped fiber. AapSyncCore reports successful batch receipts and invalidation to a bounded, ephemeral publisher. Only match a running turn acknowledged for full or transcript sync. Drop stale sessions, denied responses, tombstones and late callbacks. Share device TLS, backoff and authorization handling with AapCommandRelay without subscribing to commands on the live socket.
+
+Coalesce cumulative assistant text before masking and slicing. Hold unfinished credentials and configured secret prefixes, suppress rewrites and overload, bound frames and never replay a backlog. Offline loss is acceptable because final history remains authoritative. No history requests or database operations on the progress path. Test synthetic split credentials, UTF-8, isolation, revocation, disabled settings, real loopback transport and shutdown. AAP owns the contract in docs/design/t3-live-deltas.md. Disabling the flag and restarting restores history-only behavior.
