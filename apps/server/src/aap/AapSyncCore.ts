@@ -108,7 +108,7 @@ export interface AapSyncBatch {
     readonly client_turn_id: string;
     readonly ordinal: number;
     readonly status: string;
-    readonly source_origin: "local_ui" | "delegated";
+    readonly source_origin: "local_ui" | "delegated" | "remote_web";
     readonly sync_revision: number;
     readonly started_at: string;
     readonly finished_at: string | null;
@@ -462,7 +462,11 @@ export function buildAapSyncBatches(
       client_turn_id: deterministicUuidV5(`t3code:run:${run.id}`),
       ordinal,
       status: mappedStatus,
-      source_origin: snapshot.parentThreadId ? "delegated" : "local_ui",
+      source_origin: msgs.some((m) => m.role === "user" && m.id.startsWith("aap-command:"))
+        ? "remote_web"
+        : snapshot.parentThreadId
+          ? "delegated"
+          : "local_ui",
       sync_revision: mappedStatus === "running" ? 1 : 2,
       started_at: run.requestedAt,
       finished_at: run.completedAt,

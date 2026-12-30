@@ -415,3 +415,21 @@ void test("AAP_SYNC_REDACT_ENV_KEYS validates keys, scrubs custom secrets and sy
     NodeFS.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+void test("history attributes AAP user messages to the web and preserves local turns", () => {
+  const snapshot = sampleSnapshot("thread-web");
+  const origin = (role: string) =>
+    buildAapSyncBatches(
+      {
+        ...snapshot,
+        messages: snapshot.messages.map((m) =>
+          m.role === role ? { ...m, id: "aap-command:example" } : m,
+        ),
+      },
+      1,
+      0,
+      "full_encrypted",
+    )[0]?.turns[0]?.source_origin;
+  assert.equal(origin("user"), "remote_web");
+  assert.equal(origin("assistant"), "local_ui");
+});

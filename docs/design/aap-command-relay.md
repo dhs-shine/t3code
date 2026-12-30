@@ -4,4 +4,8 @@ Starting from clean feat/aap-server-sync 6c831e81. AapHistorySyncReactor only ex
 
 Add a separately enabled, bounded outbound device socket at server startup. Reuse the existing AAP sync credentials, validate the allowed projects, providers, thread state, workspace, deadline and runtime ceiling locally before ThreadManagementService dispatch. Use deterministic command IDs and refuse duplicates. Never forward paths or credentials as capabilities. Stop on authentication failures. Closing the scope or disabling AAP_SYNC_ACCEPT_COMMANDS stops command intake without affecting history sync. No schema migration or client changes.
 
-In progress. Exercise inactive settings, invalid frames, mismatched targets, replay and disconnect using isolated node tests. Check server types and lint. Do not run against live T3 data.
+## Configuration
+
+Enable history sync first. Set `AAP_SYNC_ACCEPT_COMMANDS=true` and supply both comma-separated allowlists. `AAP_SYNC_ALLOWED_PROJECT_IDS` contains local T3 project IDs. `AAP_SYNC_ALLOWED_MODELS` contains configured provider and model pairs such as `codex:gpt-5`. These values are advertised to the device owner and do not probe provider availability. The default `AAP_SYNC_MAX_RUNTIME_MODE` is `supervised`. Worktrees require `AAP_SYNC_ALLOW_WORKTREE=true`. Restart the server after changing settings.
+
+The device uses the sync session and client certificate. Header-based device identity is limited to loopback development. Acknowledgment means local intake succeeded. Provider completion arrives separately through history sync. The receiver accepts one operation at a time and rejects replays within the command lifetime.
