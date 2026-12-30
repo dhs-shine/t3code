@@ -19,6 +19,7 @@ const PRIVATE_PULL = {
   title: "Fix the thing",
   state: "open",
   visibility: "private",
+  autoMerge: { method: "squash" },
   draft: false,
   author: "bob",
   head: "acme:fix/thing",
@@ -126,6 +127,7 @@ describe("TanStackSourcePullRequestProvider.getChangeRequest", () => {
         });
         assert.strictEqual(detail.url, `https://${HOST}/@acme/web/pull/42`);
         assert.strictEqual(detail.visibility, "private");
+        assert.strictEqual(detail.autoMergeMethod, "squash");
         assert.strictEqual(detail.headBranch, "fix/thing");
         assert.strictEqual(detail.headRepositoryNameWithOwner, "acme/web.private");
         // Source stores no counts for it, so they come from its files.
