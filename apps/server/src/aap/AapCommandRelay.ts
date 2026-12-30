@@ -4,6 +4,8 @@ import { Agent, WebSocket } from "undici";
 import { loadAapSyncConfigFromEnv } from "./AapSyncCore.ts";
 
 export const modes = ["supervised", "auto_accept_edits", "auto", "full_access"] as const;
+const COMMAND_TTL_MS = 60_000;
+const MAX_CLOCK_SKEW_MS = 5_000;
 type Mode = (typeof modes)[number];
 const validId = (s: unknown): s is string =>
   typeof s === "string" && /^[a-zA-Z0-9_.:@-]{1,200}$/.test(s);
@@ -160,7 +162,8 @@ export function receiver(config: Config, execute: Execute) {
     const reject = (reason_code: string) => ({ ...base, status: "rejected", reason_code });
     const now = Date.now(),
       expiry = Date.parse(c.expires_at);
-    if (expiry <= now || expiry > now + 60_000) return reject("expired");
+    if (expiry <= now || expiry > now + COMMAND_TTL_MS + MAX_CLOCK_SKEW_MS)
+      return reject("expired");
     if (!config.projects.includes(c.t3_project_id)) return reject("project_not_allowed");
     if (
       !config.providers
@@ -238,13 +241,16 @@ export function connect(config: Config, execute: Execute, warn: (message: string
       }
       void receive(event.data)
         .then((ack) => {
+          if (stopped || ws !== active) return;
           if (!ack || ws.bufferedAmount > 16384) {
             ws.close();
             return;
           }
           if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(ack));
         })
-        .catch(() => ws.close());
+        .catch(() => {
+          if (!stopped && ws === active) ws.close();
+        });
     };
     ws.onerror = () => {
       if (!stopped) warn("AAP command relay connection failed");

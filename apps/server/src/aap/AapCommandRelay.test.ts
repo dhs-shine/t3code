@@ -68,6 +68,55 @@ test("rejects escalation, malformed frames and replay before local execution", a
   assert.equal((await receive(JSON.stringify(frame)))?.status, "rejected");
   assert.equal(calls, 1);
 });
+void test("tolerates minor positive clock skew and handles launch/interrupt frames", async () => {
+  const seen: string[] = [];
+  const receive = receiver(config, async (c) => {
+    seen.push(c.kind);
+    return { thread: c.external_session_id ?? "aap-thread:" + c.command_id };
+  });
+  const skewOk = {
+    ...frame,
+    command_id: "20000000-0000-4000-8000-000000000000",
+    expires_at: new Date(Date.now() + 63_000).toISOString(),
+  };
+  assert.equal((await receive(JSON.stringify(skewOk)))?.status, "accepted");
+  for (const offset of [66_000, -1_000]) {
+    const r = await receive(
+      JSON.stringify({
+        ...frame,
+        command_id: "30000000-0000-4000-8000-000000000000",
+        expires_at: new Date(Date.now() + offset).toISOString(),
+      }),
+    );
+    assert.ok(r && "reason_code" in r && r.reason_code === "expired");
+  }
+  const launch = {
+    ...frame,
+    command_id: "40000000-0000-4000-8000-000000000000",
+    kind: "launch",
+    external_session_id: null,
+    title: "New task",
+    send_mode: null,
+    expires_at: new Date(Date.now() + 55_000).toISOString(),
+  };
+  const launchAck = await receive(JSON.stringify(launch));
+  assert.equal(launchAck?.status, "accepted");
+  assert.equal(
+    launchAck && "external_session_id" in launchAck ? launchAck.external_session_id : null,
+    "aap-thread:40000000-0000-4000-8000-000000000000",
+  );
+  const interrupt = {
+    ...frame,
+    command_id: "50000000-0000-4000-8000-000000000000",
+    kind: "interrupt",
+    prompt: null,
+    send_mode: null,
+    title: null,
+    expires_at: new Date(Date.now() + 55_000).toISOString(),
+  };
+  assert.equal((await receive(JSON.stringify(interrupt)))?.status, "accepted");
+  assert.deepEqual(seen, ["send", "launch", "interrupt"]);
+});
 test("unauthorized upgrade halts reconnection", async () => {
   let count = 0;
   const server = createServer();
