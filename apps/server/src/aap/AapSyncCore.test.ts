@@ -15,7 +15,10 @@ import {
   type AapSyncThreadSnapshot,
 } from "./AapSyncCore.ts";
 
-function sampleSnapshot(threadId: string, parentThreadId: string | null = null): AapSyncThreadSnapshot {
+function sampleSnapshot(
+  threadId: string,
+  parentThreadId: string | null = null,
+): AapSyncThreadSnapshot {
   return {
     threadId,
     title: "Investigate Bearer topsecret999",
@@ -288,7 +291,12 @@ void test("buildAapSyncBatches marks turn truncated when assistant messages exce
     text: `reply-${i}`,
     createdAt: "2026-12-25T00:00:05Z",
   }));
-  const batches = buildAapSyncBatches({ ...base, messages: [...base.messages, ...extra] }, 1, 0, "full_encrypted");
+  const batches = buildAapSyncBatches(
+    { ...base, messages: [...base.messages, ...extra] },
+    1,
+    0,
+    "full_encrypted",
+  );
   const turn = batches[0]!.turns[0]!;
   assert.equal(turn.messages.length, 64);
   assert.equal(turn.truncated, true);

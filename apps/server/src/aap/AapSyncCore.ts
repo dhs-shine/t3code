@@ -147,7 +147,8 @@ export function deterministicUuidV5(tag: string): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
 }
 
-const PEM_PRIVATE_RE = /-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-]*PRIVATE KEY-----|$)/g;
+const PEM_PRIVATE_RE =
+  /-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-]*PRIVATE KEY-----|$)/g;
 const KV_SECRET_RE =
   /(Bearer |Basic |foundation_session=|API_KEY=|AWS_SECRET_ACCESS_KEY=|PASSWORD=|SECRET_KEY=|ACCESS_TOKEN=|AAP_LOCAL_HOST_TOKEN=|AAP_SYNC_TOKEN=|AAP_BRIDGE_TOKEN=|GITHUB_TOKEN=|GH_TOKEN=)([A-Za-z0-9\-_.+/=]+)/gi;
 const TOKEN_PREFIX_RE =
@@ -228,7 +229,11 @@ export function mapItemKind(raw: string): string {
   ) {
     return "file_change";
   }
-  if (lowered.includes("approval") || lowered.includes("permission") || lowered.includes("request")) {
+  if (
+    lowered.includes("approval") ||
+    lowered.includes("permission") ||
+    lowered.includes("request")
+  ) {
     return "approval";
   }
   if (lowered.includes("subagent") || lowered.includes("delegat")) return "delegation";
@@ -376,7 +381,9 @@ export class AapSyncStateStore {
   #load(): void {
     if (!NodeFS.existsSync(this.#path)) return;
     try {
-      const parsed = JSON.parse(NodeFS.readFileSync(this.#path, "utf8")) as Partial<AapSyncStateData>;
+      const parsed = JSON.parse(
+        NodeFS.readFileSync(this.#path, "utf8"),
+      ) as Partial<AapSyncStateData>;
       if (typeof parsed.sync_epoch === "number" && parsed.sync_epoch >= 1) {
         this.syncEpoch = Math.floor(parsed.sync_epoch);
       }
@@ -581,7 +588,8 @@ export function buildAapSyncBatches(
       items: [],
     });
   }
-  const lastTurnChunk = turnChunks.length > 0 ? turnChunks[turnChunks.length - 1]! : { turns: [], bytes: 0 };
+  const lastTurnChunk =
+    turnChunks.length > 0 ? turnChunks[turnChunks.length - 1]! : { turns: [], bytes: 0 };
 
   let idx = 0;
   let first = true;
@@ -592,7 +600,10 @@ export function buildAapSyncBatches(
     while (idx < pendingItems.length && chunk.length < MAX_AAP_BATCH_ITEMS) {
       const cand = pendingItems[idx]!;
       const candBytes = Buffer.byteLength(cand.content_json, "utf8");
-      if ((chunk.length > 0 || chunkTurns.length > 0) && chunkBytes + candBytes > MAX_AAP_BATCH_BYTES) {
+      if (
+        (chunk.length > 0 || chunkTurns.length > 0) &&
+        chunkBytes + candBytes > MAX_AAP_BATCH_BYTES
+      ) {
         break;
       }
       chunk.push(cand);
