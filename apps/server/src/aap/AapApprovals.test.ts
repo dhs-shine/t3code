@@ -1,5 +1,5 @@
-import assert from "node:assert/strict";
-import test from "node:test";
+import * as NodeAssert from "node:assert/strict";
+import * as NodeTest from "node:test";
 import * as Effect from "effect/Effect";
 import { approvalQueue, approvalResponder } from "./AapApprovals.ts";
 import { commandConfig } from "./AapCommandRelay.ts";
@@ -19,8 +19,8 @@ const config = commandConfig({
   AAP_SYNC_ALLOWED_MODELS: "codex:example",
 })!;
 const session = "11111111-2222-4333-8444-555555555555";
-const time = Date.now();
-const startedAt = new Date(time).toISOString();
+const startedAt = "2026-01-01T00:00:00.000Z";
+const time = Date.parse(startedAt);
 const item = {
   type: "approval_request",
   requestKind: "command",
@@ -145,22 +145,25 @@ function fixture() {
     },
   };
 }
-test("approval only offers the visible supervised web request and accepts a single scoped choice", async () => {
-  for (const decision of ["allow", "deny"]) {
-    const f = fixture();
-    f.sync();
-    f.sync();
-    assert.equal(f.frames.length, 1);
-    assert.equal(f.frames[0]?.delta, "Run checks?");
-    await f.answer("allow", "other");
-    await f.answer("acceptAlways");
-    assert.deepEqual(f.decisions, []);
-    await Promise.all([f.answer(decision), f.answer(decision)]);
-    await f.answer(decision);
-    assert.deepEqual(f.decisions, [decision === "allow" ? "accept" : "decline"]);
-  }
-});
-test("unsafe, unrelated, old and non-interactive requests stay local", () => {
+void NodeTest.test(
+  "approval only offers the visible supervised web request and accepts a single scoped choice",
+  async () => {
+    for (const decision of ["allow", "deny"]) {
+      const f = fixture();
+      f.sync();
+      f.sync();
+      NodeAssert.equal(f.frames.length, 1);
+      NodeAssert.equal(f.frames[0]?.delta, "Run checks?");
+      await f.answer("allow", "other");
+      await f.answer("acceptAlways");
+      NodeAssert.deepEqual(f.decisions, []);
+      await Promise.all([f.answer(decision), f.answer(decision)]);
+      await f.answer(decision);
+      NodeAssert.deepEqual(f.decisions, [decision === "allow" ? "accept" : "decline"]);
+    }
+  },
+);
+void NodeTest.test("unsafe, unrelated, old and non-interactive requests stay local", () => {
   const f = fixture();
   for (const patch of [
     { prompt: "Bearer abcdefghijklmnop" },
@@ -170,7 +173,7 @@ test("unsafe, unrelated, old and non-interactive requests stay local", () => {
     { requestKind: "permission" },
     { parentItemId: "nested" },
     { options: [{ decision: "acceptAlways" }] },
-    { startedAt: new Date(0).toISOString() },
+    { startedAt: "1970-01-01T00:00:00.000Z" },
     { status: "resolved" },
   ])
     f.sync(snapshot(patch));
@@ -185,30 +188,33 @@ test("unsafe, unrelated, old and non-interactive requests stay local", () => {
   ])
     f.sync({ ...snapshot(), ...patch });
   f.sync(snapshot(), "transcript_only");
-  assert.equal(f.frames.length, 0);
+  NodeAssert.equal(f.frames.length, 0);
 });
-test("local resolution, changed text, expired IDs, policy changes and disconnect invalidate approval", async () => {
-  for (const mutate of [
-    (f: ReturnType<typeof fixture>) => f.expire(),
-    (f: ReturnType<typeof fixture>) => f.live.stop(),
-    (f: ReturnType<typeof fixture>) => f.sync(snapshot(), "metadata_only"),
-    (f: ReturnType<typeof fixture>) => {
-      f.context.item.prompt = "different";
-    },
-    (f: ReturnType<typeof fixture>) => {
-      f.context.request.status = "resolved";
-    },
-    (f: ReturnType<typeof fixture>) => {
-      f.thread.runtimeMode = "auto";
-    },
-    (f: ReturnType<typeof fixture>) => {
-      f.context.node.runId = "other";
-    },
-  ]) {
-    const f = fixture();
-    f.sync();
-    mutate(f);
-    await f.answer();
-    assert.deepEqual(f.decisions, []);
-  }
-});
+void NodeTest.test(
+  "local resolution, changed text, expired IDs, policy changes and disconnect invalidate approval",
+  async () => {
+    for (const mutate of [
+      (f: ReturnType<typeof fixture>) => f.expire(),
+      (f: ReturnType<typeof fixture>) => f.live.stop(),
+      (f: ReturnType<typeof fixture>) => f.sync(snapshot(), "metadata_only"),
+      (f: ReturnType<typeof fixture>) => {
+        f.context.item.prompt = "different";
+      },
+      (f: ReturnType<typeof fixture>) => {
+        f.context.request.status = "resolved";
+      },
+      (f: ReturnType<typeof fixture>) => {
+        f.thread.runtimeMode = "auto";
+      },
+      (f: ReturnType<typeof fixture>) => {
+        f.context.node.runId = "other";
+      },
+    ]) {
+      const f = fixture();
+      f.sync();
+      mutate(f);
+      await f.answer();
+      NodeAssert.deepEqual(f.decisions, []);
+    }
+  },
+);

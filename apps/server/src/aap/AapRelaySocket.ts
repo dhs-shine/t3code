@@ -1,5 +1,5 @@
 // oxlint-disable effecttsgo/node-builtin-import -- standalone outbound device transport shares the sync client's PEM files.
-import { readFileSync } from "node:fs";
+import * as NodeFS from "node:fs";
 import { Agent, WebSocket } from "undici";
 import type { AapSyncConfig } from "./AapSyncCore.ts";
 
@@ -35,11 +35,11 @@ export function openRelay(
     attempt = 0,
     timer: ReturnType<typeof setTimeout> | undefined,
     active: WebSocket | undefined;
-  const pem = sync.clientCertPemPath ? readFileSync(sync.clientCertPemPath) : undefined;
+  const pem = sync.clientCertPemPath ? NodeFS.readFileSync(sync.clientCertPemPath) : undefined;
   const agent = new Agent({
     connect: {
       ...(pem ? { cert: pem, key: pem } : {}),
-      ...(sync.serverCaPemPath ? { ca: readFileSync(sync.serverCaPemPath) } : {}),
+      ...(sync.serverCaPemPath ? { ca: NodeFS.readFileSync(sync.serverCaPemPath) } : {}),
     },
   });
   const dispatcher = agent.compose((dispatch) => (opts, handler) => {

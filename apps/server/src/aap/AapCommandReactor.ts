@@ -114,7 +114,7 @@ export const start = Effect.gen(function* () {
           ),
           (stop) => Effect.sync(stop),
         );
-        yield* Effect.never;
+        return yield* Effect.never;
       }),
     ).pipe(Effect.catchCause(() => Effect.logWarning("AAP command relay stopped"))),
   );

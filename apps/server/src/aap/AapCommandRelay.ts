@@ -2,7 +2,7 @@ import { openRelay, relayUrl } from "./AapRelaySocket.ts";
 export { terminalStatus } from "./AapRelaySocket.ts";
 import { loadAapSyncConfigFromEnv } from "./AapSyncCore.ts";
 
-export const modes = ["supervised", "auto_accept_edits", "auto", "full_access"] as const;
+const modes = ["supervised", "auto_accept_edits", "auto", "full_access"] as const;
 const COMMAND_TTL_MS = 60_000;
 const MAX_CLOCK_SKEW_MS = 5_000;
 type Mode = (typeof modes)[number];

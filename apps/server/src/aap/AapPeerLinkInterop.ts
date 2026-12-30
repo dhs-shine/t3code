@@ -1,4 +1,4 @@
-import assert from "node:assert/strict";
+import * as NodeAssert from "node:assert/strict";
 import * as NodeCrypto from "node:crypto";
 import * as EffectNodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -72,10 +72,10 @@ async function readFirstSseDataFrame(url: string, token: string): Promise<string
     headers: { authorization: `Bearer ${token}` },
     signal: controller.signal,
   });
-  assert.equal(resp.status, 200, `SSE failed with ${resp.status}`);
-  assert.ok(resp.headers.get("t3-link-expires-at"), "missing t3-link-expires-at header");
+  NodeAssert.equal(resp.status, 200, `SSE failed with ${resp.status}`);
+  NodeAssert.ok(resp.headers.get("t3-link-expires-at"), "missing t3-link-expires-at header");
   const reader = resp.body?.getReader();
-  assert.ok(reader, "missing response body reader");
+  NodeAssert.ok(reader, "missing response body reader");
   const decoder = new TextDecoder();
   let buf = "";
   try {
@@ -97,7 +97,7 @@ async function readFirstSseDataFrame(url: string, token: string): Promise<string
     .find((l) => l.startsWith("data:"))
     ?.slice("data:".length)
     .trim();
-  assert.ok(line, `no SSE data frame in: ${buf}`);
+  NodeAssert.ok(line, `no SSE data frame in: ${buf}`);
   return line;
 }
 
@@ -109,15 +109,7 @@ export interface AapPeerLinkInteropInput {
   readonly historyCursor: string;
 }
 
-/**
- * Exercises T3 Code's actual production `PeerLinks.layer`, `PeerMcpClient.layer`,
- * `PeerThreadRelay.layer`, and `HttpApiClient(PeerHttpApi)` end-to-end against a live AAP
- * Peer Link server (with zero stubbed OAuth/MCP/stream handlers):
- * discovery -> negative pairing rejection -> PeerLinks.link (register + decision + PKCE S256 token)
- * -> PeerLinks.list (reachable) -> PeerMcpClient (7 native T3 read-only tools + aap_list_sessions
- * + thread_not_found + capability_denied) -> PeerThreadRelay (subscribe/synchronized/historyPage/item)
- * -> PeerLinks.unlink (RFC 7009 revoke + immediate 401).
- */
+// Exercise discovery, pairing, MCP, thread streaming and revocation against a live AAP server.
 export async function runAapPeerLinkInterop(input: AapPeerLinkInteropInput): Promise<{
   readonly environmentId: string;
   readonly turnItemCount: number;
@@ -129,16 +121,16 @@ export async function runAapPeerLinkInterop(input: AapPeerLinkInteropInput): Pro
     Effect.gen(function* () {
       const client = yield* HttpApiClient.make(PeerHttpApi, { baseUrl: origin });
       const desc = yield* client.metadata.descriptor();
-      assert.equal(desc.capabilities.mcpModeLimitHeader, true);
-      assert.equal(desc.capabilities.linkFence, true);
-      assert.equal(desc.capabilities.linkThreadStream, true);
+      NodeAssert.equal(desc.capabilities.mcpModeLimitHeader, true);
+      NodeAssert.equal(desc.capabilities.linkFence, true);
+      NodeAssert.equal(desc.capabilities.linkThreadStream, true);
 
       const protectedMeta = yield* client.mcpOAuth.protectedResource();
-      assert.ok(protectedMeta.resource.endsWith("/mcp"));
+      NodeAssert.ok(protectedMeta.resource.endsWith("/mcp"));
       const mcpProtectedMeta = yield* client.mcpOAuth.mcpProtectedResource();
-      assert.equal(mcpProtectedMeta.resource, protectedMeta.resource);
+      NodeAssert.equal(mcpProtectedMeta.resource, protectedMeta.resource);
       const authServerMeta = yield* client.mcpOAuth.authorizationServer();
-      assert.ok(authServerMeta.code_challenge_methods_supported.includes("S256"));
+      NodeAssert.ok(authServerMeta.code_challenge_methods_supported.includes("S256"));
       return desc;
     }).pipe(Effect.provide(FetchHttpClient.layer)),
   );
@@ -187,7 +179,7 @@ export async function runAapPeerLinkInterop(input: AapPeerLinkInteropInput): Pro
           pairingCode: "READ-INVALIDCODE1",
         })
         .pipe(Effect.flip);
-      assert.equal(rejectedPair.reason, "pairing_rejected");
+      NodeAssert.equal(rejectedPair.reason, "pairing_rejected");
 
       // 4. Real PeerLinks.link completes register -> decision -> PKCE S256 token -> SQLite + secret store
       const linked = yield* links.link({
@@ -195,17 +187,17 @@ export async function runAapPeerLinkInterop(input: AapPeerLinkInteropInput): Pro
         access: input.access,
         pairingCode: input.pairingCode,
       });
-      assert.equal(linked.environmentId, descriptor.environmentId);
+      NodeAssert.equal(linked.environmentId, descriptor.environmentId);
 
       // 5. Real PeerLinks.list probes AAP and reports status "reachable"
       const listedLinks = yield* links.list;
-      assert.equal(listedLinks.length, 1);
-      assert.equal(listedLinks[0]!.environmentId, descriptor.environmentId);
-      assert.equal(listedLinks[0]!.status, "reachable");
+      NodeAssert.equal(listedLinks.length, 1);
+      NodeAssert.equal(listedLinks[0]!.environmentId, descriptor.environmentId);
+      NodeAssert.equal(listedLinks[0]!.status, "reachable");
 
       // Resolve once to capture issued token for raw hash computation and post-unlink 401 verification
       const resolved = yield* links.resolve(linked.environmentId);
-      assert.ok(resolved.token.startsWith("tpk_"));
+      NodeAssert.ok(resolved.token.startsWith("tpk_"));
 
       // 6. Real PeerMcpClient calls all 7 native T3 read-only tools + aap_list_sessions + refusals
       const caps = yield* peerMcp.call({
@@ -215,9 +207,9 @@ export async function runAapPeerLinkInterop(input: AapPeerLinkInteropInput): Pro
         limits,
         success: OrchestratorMcpCapabilitiesResult,
       });
-      assert.equal(caps.providers.length, 0);
-      assert.equal(caps.features.incrementalThreadRead, true);
-      assert.equal(caps.features.threadManagement, false);
+      NodeAssert.equal(caps.providers.length, 0);
+      NodeAssert.equal(caps.features.incrementalThreadRead, true);
+      NodeAssert.equal(caps.features.threadManagement, false);
 
       const projectList = yield* peerMcp.call({
         environmentId: linked.environmentId,
@@ -226,7 +218,7 @@ export async function runAapPeerLinkInterop(input: AapPeerLinkInteropInput): Pro
         limits,
         success: ProjectListSchema,
       });
-      assert.equal(projectList.projects.length, 1);
+      NodeAssert.equal(projectList.projects.length, 1);
       const boundProject = projectList.projects[0]!;
 
       const readProject = yield* peerMcp.call({
@@ -236,7 +228,7 @@ export async function runAapPeerLinkInterop(input: AapPeerLinkInteropInput): Pro
         limits,
         success: Project,
       });
-      assert.equal(readProject.id, boundProject.id);
+      NodeAssert.equal(readProject.id, boundProject.id);
 
       const threadList = yield* peerMcp.call({
         environmentId: linked.environmentId,
@@ -245,7 +237,7 @@ export async function runAapPeerLinkInterop(input: AapPeerLinkInteropInput): Pro
         limits,
         success: OrchestratorMcpThreadListResult,
       });
-      assert.ok(
+      NodeAssert.ok(
         threadList.threads.some((t) => t.threadId === input.threadId),
         `expected thread ${input.threadId} in t3_thread_list`,
       );
@@ -261,8 +253,8 @@ export async function runAapPeerLinkInterop(input: AapPeerLinkInteropInput): Pro
         limits,
         success: OrchestratorMcpThreadReadResult,
       });
-      assert.equal(threadReadNewest.thread.threadId, input.threadId);
-      assert.ok(threadReadNewest.items.length >= 1);
+      NodeAssert.equal(threadReadNewest.thread.threadId, input.threadId);
+      NodeAssert.ok(threadReadNewest.items.length >= 1);
 
       yield* peerMcp.call({
         environmentId: linked.environmentId,
@@ -288,7 +280,7 @@ export async function runAapPeerLinkInterop(input: AapPeerLinkInteropInput): Pro
         limits,
         success: OrchestratorMcpThreadReadResult,
       });
-      assert.ok(threadReadActivity.items.length >= 1);
+      NodeAssert.ok(threadReadActivity.items.length >= 1);
 
       const sliceTargetId = threadReadActivity.items[0]!.itemId;
       const threadReadSlice = yield* peerMcp.call({
@@ -303,7 +295,7 @@ export async function runAapPeerLinkInterop(input: AapPeerLinkInteropInput): Pro
         limits,
         success: OrchestratorMcpThreadReadResult,
       });
-      assert.equal(threadReadSlice.items.length, 1);
+      NodeAssert.equal(threadReadSlice.items.length, 1);
 
       const titleQuery = threadReadNewest.thread.title.slice(0, 8).trim() || "Session";
       const threadSearch = yield* peerMcp.call({
@@ -313,7 +305,7 @@ export async function runAapPeerLinkInterop(input: AapPeerLinkInteropInput): Pro
         limits,
         success: ThreadSearchSchema,
       });
-      assert.ok(
+      NodeAssert.ok(
         threadSearch.matches.some((m) => m.threadId === input.threadId),
         `expected thread ${input.threadId} in t3_thread_search`,
       );
@@ -325,7 +317,7 @@ export async function runAapPeerLinkInterop(input: AapPeerLinkInteropInput): Pro
         limits,
         success: OrchestratorMcpThreadWaitResult,
       });
-      assert.equal(threadWait.threadId, input.threadId);
+      NodeAssert.equal(threadWait.threadId, input.threadId);
 
       yield* peerMcp.call({
         environmentId: linked.environmentId,
@@ -344,7 +336,7 @@ export async function runAapPeerLinkInterop(input: AapPeerLinkInteropInput): Pro
           success: OrchestratorMcpThreadReadResult,
         })
         .pipe(Effect.flip);
-      assert.equal(missingErr.code, "thread_not_found");
+      NodeAssert.equal(missingErr.code, "thread_not_found");
 
       const refusedSend = yield* peerMcp
         .call({
@@ -355,7 +347,7 @@ export async function runAapPeerLinkInterop(input: AapPeerLinkInteropInput): Pro
           success: Schema.Unknown,
         })
         .pipe(Effect.flip);
-      assert.equal(refusedSend.code, "capability_denied");
+      NodeAssert.equal(refusedSend.code, "capability_denied");
 
       // 7. Real PeerThreadRelay subscribe (snapshot + ifSnapshotMatches -> synchronized), historyPage, item
       const snapRaw = yield* Effect.promise(() =>
@@ -369,10 +361,10 @@ export async function runAapPeerLinkInterop(input: AapPeerLinkInteropInput): Pro
       const relayedSnap = yield* peerRelay
         .subscribe({ environmentId: linked.environmentId, threadId: targetThreadId })
         .pipe(Stream.runHead);
-      assert.ok(Option.isSome(relayedSnap));
-      assert.equal(relayedSnap.value.kind, "snapshot");
+      NodeAssert.ok(Option.isSome(relayedSnap));
+      NodeAssert.equal(relayedSnap.value.kind, "snapshot");
       const firstItemId = relayedSnap.value.projection.turnItems[0]?.id;
-      assert.ok(firstItemId, "expected at least one turn item");
+      NodeAssert.ok(firstItemId, "expected at least one turn item");
 
       const relayedSync = yield* peerRelay
         .subscribe({
@@ -381,28 +373,28 @@ export async function runAapPeerLinkInterop(input: AapPeerLinkInteropInput): Pro
           ifSnapshotMatches: snapHash,
         })
         .pipe(Stream.runHead);
-      assert.ok(Option.isSome(relayedSync));
-      assert.equal(relayedSync.value.kind, "synchronized");
+      NodeAssert.ok(Option.isSome(relayedSync));
+      NodeAssert.equal(relayedSync.value.kind, "synchronized");
 
       const relayedHistory = yield* peerRelay.historyPage({
         environmentId: linked.environmentId,
         threadId: targetThreadId,
         cursor: input.historyCursor,
       });
-      assert.ok(relayedHistory.items.length >= 1);
+      NodeAssert.ok(relayedHistory.items.length >= 1);
 
       const relayedItem = yield* peerRelay.item({
         environmentId: linked.environmentId,
         threadId: targetThreadId,
         itemId: TurnItemId.make(firstItemId),
       });
-      assert.ok(relayedItem.item !== null);
+      NodeAssert.ok(relayedItem.item !== null);
 
       // 8. Real PeerLinks.unlink calls AAP RFC 7009 /oauth/mcp/revoke and removes local state
       const unlinked = yield* links.unlink(linked.environmentId);
-      assert.equal(unlinked.removed, true);
-      assert.equal(unlinked.endedThere, true);
-      assert.equal((yield* links.list).length, 0);
+      NodeAssert.equal(unlinked.removed, true);
+      NodeAssert.equal(unlinked.endedThere, true);
+      NodeAssert.equal((yield* links.list).length, 0);
 
       // Revoked token is immediately rejected by AAP with HTTP 401
       const afterRevokeStatus = yield* Effect.promise(async () => {
@@ -416,7 +408,7 @@ export async function runAapPeerLinkInterop(input: AapPeerLinkInteropInput): Pro
         });
         return resp.status;
       });
-      assert.equal(afterRevokeStatus, 401);
+      NodeAssert.equal(afterRevokeStatus, 401);
 
       // Unlinked relay read returns typed unknown_link
       const afterUnlinkErr = yield* peerRelay
@@ -426,7 +418,7 @@ export async function runAapPeerLinkInterop(input: AapPeerLinkInteropInput): Pro
           itemId: TurnItemId.make(firstItemId),
         })
         .pipe(Effect.flip);
-      assert.equal(afterUnlinkErr.reason, "unknown_link");
+      NodeAssert.equal(afterUnlinkErr.reason, "unknown_link");
 
       return {
         environmentId: linked.environmentId,
@@ -437,7 +429,11 @@ export async function runAapPeerLinkInterop(input: AapPeerLinkInteropInput): Pro
 }
 
 // Allow direct CLI invocation from cross-language E2E tests.
-if (process.env.AAP_LIVE_PEER_URL && process.env.AAP_LIVE_PAIRING_CODE && process.env.AAP_LIVE_THREAD_ID) {
+if (
+  process.env.AAP_LIVE_PEER_URL &&
+  process.env.AAP_LIVE_PAIRING_CODE &&
+  process.env.AAP_LIVE_THREAD_ID
+) {
   const out = await runAapPeerLinkInterop({
     baseUrl: process.env.AAP_LIVE_PEER_URL,
     pairingCode: process.env.AAP_LIVE_PAIRING_CODE,

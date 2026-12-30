@@ -5,14 +5,14 @@ import * as NodeHttp from "node:http";
 import * as NodeHttps from "node:https";
 import * as NodePath from "node:path";
 
-export const MAX_AAP_BATCH_ITEMS = 100;
-export const MAX_AAP_BATCH_BYTES = 512 * 1024;
-export const MAX_AAP_ITEM_BYTES = 64 * 1024;
-export const MAX_AAP_TEXT_BYTES = 64 * 1024;
-export const MAX_AAP_TITLE_BYTES = 512;
-export const MAX_AAP_MESSAGES_PER_TURN = 64;
-export const MAX_AAP_REDACT_ENV_KEYS = 64;
-export const MIN_AAP_CUSTOM_SECRET_BYTES = 6;
+const MAX_AAP_BATCH_ITEMS = 100;
+const MAX_AAP_BATCH_BYTES = 512 * 1024;
+const MAX_AAP_ITEM_BYTES = 64 * 1024;
+const MAX_AAP_TEXT_BYTES = 64 * 1024;
+const MAX_AAP_TITLE_BYTES = 512;
+const MAX_AAP_MESSAGES_PER_TURN = 64;
+const MAX_AAP_REDACT_ENV_KEYS = 64;
+const MIN_AAP_CUSTOM_SECRET_BYTES = 6;
 
 // Must match tools/aap-t3-sync.py so sidecar and native fork share deterministic IDs.
 const NAMESPACE_T3_BYTES = Buffer.from("7f3f9a8c4b5a4b029a1d2b7e6d1c4f90", "hex");
@@ -192,11 +192,7 @@ export function truncateUtf8(text: string, maxBytes: number): { text: string; tr
   return { text: buf.subarray(0, end).toString("utf8"), truncated: true };
 }
 
-export function computeItemSha256(
-  itemKind: string,
-  callRef: string | null,
-  contentJson: string,
-): string {
+function computeItemSha256(itemKind: string, callRef: string | null, contentJson: string): string {
   const hasher = NodeCrypto.createHash("sha256");
   hasher.update(itemKind, "utf8");
   hasher.update("\0", "utf8");
@@ -206,7 +202,7 @@ export function computeItemSha256(
   return hasher.digest("hex");
 }
 
-export function mapTurnStatus(raw: string): string {
+function mapTurnStatus(raw: string): string {
   const lowered = raw.trim().toLowerCase();
   if (["running", "active", "streaming", "queued", "pending", "waiting"].includes(lowered)) {
     return "running";
@@ -217,7 +213,7 @@ export function mapTurnStatus(raw: string): string {
   return "failed";
 }
 
-export function mapItemKind(raw: string): string {
+function mapItemKind(raw: string): string {
   const lowered = raw.trim().toLowerCase();
   if (lowered.includes("command") || lowered.includes("terminal") || lowered.includes("shell")) {
     return "command";
@@ -247,7 +243,7 @@ export function mapItemKind(raw: string): string {
   return "tool_call";
 }
 
-export function mapRuntimeMode(raw: string): string | null {
+function mapRuntimeMode(raw: string): string | null {
   const lowered = raw.trim().toLowerCase().replaceAll("-", "_");
   if (lowered === "supervised" || lowered === "approval_required") return "supervised";
   if (lowered === "auto_accept_edits") return "auto_accept_edits";
