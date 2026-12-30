@@ -14,12 +14,28 @@ import {
   changedInputCategories,
   compactStepOutput,
   runSteps,
+  splitTests,
   type InputCategoryDigests,
   type Step,
 } from "./check-changed.ts";
 import { decide, readWorkspace } from "../.github/scripts/ci-changes.cjs";
 
 describe("check:changed", () => {
+  it("routes AAP and CI Node tests once while keeping neighboring suites in Vitest", () => {
+    const aap = "apps/server/src/aap/AapSyncCore.test.ts";
+    const script = ".github/scripts/ci-changes.test.cjs";
+    const other = "apps/server/src/aap-extra/Other.test.ts";
+    for (const platform of ["win32", "darwin"] as const) {
+      const files = [aap, script, other, aap].map((file) =>
+        platform === "win32" ? file.replaceAll("/", "\\") : file,
+      );
+      expect(splitTests(files, platform)).toEqual({
+        nodeTests: [aap, script],
+        vitestTests: [other],
+      });
+    }
+  });
+
   it.effect(
     "keeps weighted steps within the budget, in order, and serial steps one at a time",
     () =>
