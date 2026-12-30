@@ -690,7 +690,13 @@ export async function pushAapSyncBatch(
   });
 }
 
+interface LiveObserver {
+  grant(thread: string, run: string | null, receipt?: Record<string, unknown>): void;
+  stop(): void;
+}
+
 export class AapHistorySyncScheduler {
+  readonly #live: LiveObserver | undefined;
   readonly #config: AapSyncConfig;
   readonly #state: AapSyncStateStore;
   readonly #loadSnapshot: (threadId: string) => Promise<AapSyncThreadSnapshot | null>;
@@ -705,11 +711,13 @@ export class AapHistorySyncScheduler {
     config: AapSyncConfig,
     loadSnapshot: (threadId: string) => Promise<AapSyncThreadSnapshot | null>,
     onWarn: (msg: string) => void = () => {},
+    live?: LiveObserver,
   ) {
     this.#config = config;
     this.#state = new AapSyncStateStore(config.stateFile);
     this.#loadSnapshot = loadSnapshot;
     this.#onWarn = onWarn;
+    this.#live = live;
   }
 
   get halted(): boolean {
@@ -726,6 +734,7 @@ export class AapHistorySyncScheduler {
   }
 
   dispose(): void {
+    this.#live?.stop();
     this.#halted = true;
     this.#pending.clear();
     if (this.#timer !== null) {
@@ -756,7 +765,8 @@ export class AapHistorySyncScheduler {
         for (const threadId of batchThreads) {
           if (this.#halted || this.#state.tombstones.has(threadId)) continue;
           const snapshot = await this.#loadSnapshot(threadId);
-          if (!snapshot) continue;
+          if (!snapshot || snapshot.deleted) this.#live?.grant(threadId, null);
+          if (!snapshot || this.#halted) continue;
           const acked = this.#state.ackedSeqs[threadId] ?? 0;
           const batches = buildAapSyncBatches(
             snapshot,
@@ -766,6 +776,7 @@ export class AapHistorySyncScheduler {
             this.#config.redactSecretValues ?? [],
           );
           let threadSucceeded = true;
+          let receipt: Record<string, unknown> | undefined;
           for (const batch of batches) {
             let res: { status: number; body: Record<string, unknown> };
             try {
@@ -784,7 +795,9 @@ export class AapHistorySyncScheduler {
               );
               break;
             }
+            if (this.#halted) return;
             if (res.status === 200) {
+              receipt = res.body;
               const serverAcked = Number(res.body.server_acked_seq ?? 0);
               if (Number.isFinite(serverAcked)) {
                 this.#state.ackedSeqs[threadId] = Math.max(
@@ -794,13 +807,14 @@ export class AapHistorySyncScheduler {
                 this.#state.save();
               }
             } else if (res.status === 410) {
+              threadSucceeded = false;
+              this.#live?.grant(threadId, null);
               this.#state.tombstones.add(threadId);
               this.#retryAttempts.delete(threadId);
               this.#state.save();
               break;
             } else if (res.status === 401 || res.status === 403 || res.status === 404) {
-              this.#halted = true;
-              this.#pending.clear();
+              this.dispose();
               this.#onWarn(`AAP sync halted fail-closed on HTTP ${res.status}`);
               return;
             } else if (res.status === 408 || res.status === 429 || res.status >= 500) {
@@ -825,6 +839,13 @@ export class AapHistorySyncScheduler {
               );
               break;
             }
+          }
+          if (this.#live) {
+            const active =
+              threadSucceeded && !snapshot.deleted
+                ? snapshot.runs.findLast((r) => mapTurnStatus(r.status) === "running")
+                : undefined;
+            this.#live.grant(threadId, active?.id ?? null, receipt);
           }
           if (threadSucceeded) {
             this.#retryAttempts.delete(threadId);

@@ -1,6 +1,5 @@
-// oxlint-disable effecttsgo/node-builtin-import -- standalone outbound device transport shares the sync client's PEM files.
-import { readFileSync } from "node:fs";
-import { Agent, WebSocket } from "undici";
+import { openRelay, relayUrl } from "./AapRelaySocket.ts";
+export { terminalStatus } from "./AapRelaySocket.ts";
 import { loadAapSyncConfigFromEnv } from "./AapSyncCore.ts";
 
 export const modes = ["supervised", "auto_accept_edits", "auto", "full_access"] as const;
@@ -22,11 +21,8 @@ export function commandConfig(env: NodeJS.ProcessEnv = process.env) {
   if (env.AAP_SYNC_ACCEPT_COMMANDS !== "true") return null;
   const sync = loadAapSyncConfigFromEnv(env);
   if (!sync) return null;
-  const url = new URL(sync.apiUrl);
-  const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
-  if (!local && (url.protocol !== "https:" || !sync.clientCertPemPath || sync.spkiHeader))
-    return null;
-  if (!sync.clientCertPemPath && !sync.spkiHeader) return null;
+  const url = relayUrl(sync);
+  if (!url) return null;
   const projects = list(env.AAP_SYNC_ALLOWED_PROJECT_IDS);
   const selection = list(env.AAP_SYNC_ALLOWED_MODELS);
   const max = env.AAP_SYNC_MAX_RUNTIME_MODE ?? "supervised";
@@ -68,16 +64,6 @@ export function commandConfig(env: NodeJS.ProcessEnv = process.env) {
     })),
   });
   if (Buffer.byteLength(caps) > 16384) return null;
-  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-  url.pathname =
-    url.pathname.replace(/\/+$/, "") +
-    "/api/organizations/" +
-    encodeURIComponent(sync.orgId) +
-    "/projects/" +
-    encodeURIComponent(sync.projectId) +
-    "/local-agent/devices/" +
-    encodeURIComponent(sync.deviceId) +
-    "/relay";
   url.search = "?accept_commands=true";
   return { sync, url, projects, providers, max, worktree, caps };
 }
@@ -191,84 +177,9 @@ export function receiver(config: Config, execute: Execute) {
     }
   };
 }
-export const terminalStatus = (status: number) => [401, 403, 404].includes(status);
 export function connect(config: Config, execute: Execute, warn: (message: string) => void) {
-  const receive = receiver(config, execute),
-    sync = config.sync;
-  let stopped = false,
-    attempt = 0,
-    timer: ReturnType<typeof setTimeout> | undefined,
-    active: WebSocket | undefined;
-  const pem = sync.clientCertPemPath ? readFileSync(sync.clientCertPemPath) : undefined;
-  const agent = new Agent({
-    connect: {
-      ...(pem ? { cert: pem, key: pem } : {}),
-      ...(sync.serverCaPemPath ? { ca: readFileSync(sync.serverCaPemPath) } : {}),
-    },
-  });
-  const dispatcher = agent.compose((dispatch) => (opts, handler) => {
-    const start = handler.onResponseStart?.bind(handler);
-    handler.onResponseStart = (controller, status, headers, message) => {
-      if (terminalStatus(status)) {
-        stopped = true;
-        warn("AAP command relay authorization denied");
-      }
-      start?.(controller, status, headers, message);
-    };
-    return dispatch(opts, handler);
-  });
-  function open() {
-    if (stopped) return;
-    const ws = new WebSocket(config.url, {
-      dispatcher,
-      headers: {
-        cookie: "foundation_session=" + sync.token,
-        origin: sync.origin,
-        ...(sync.spkiHeader ? { "x-client-cert-spki-sha256": sync.spkiHeader } : {}),
-      },
-    });
-    active = ws;
-    const deadline = setTimeout(() => ws.close(), 10000);
-    ws.onopen = () => {
-      clearTimeout(deadline);
-      attempt = 0;
-      ws.send(config.caps);
-    };
-    ws.onmessage = (event) => {
-      if (stopped || ws !== active || typeof event.data !== "string") {
-        ws.close();
-        return;
-      }
-      void receive(event.data)
-        .then((ack) => {
-          if (stopped || ws !== active) return;
-          if (!ack || ws.bufferedAmount > 16384) {
-            ws.close();
-            return;
-          }
-          if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(ack));
-        })
-        .catch(() => {
-          if (!stopped && ws === active) ws.close();
-        });
-    };
-    ws.onerror = () => {
-      if (!stopped) warn("AAP command relay connection failed");
-    };
-    ws.onclose = () => {
-      clearTimeout(deadline);
-      if (!stopped)
-        timer = setTimeout(
-          open,
-          Math.min(30000, 1000 * 2 ** Math.min(attempt++, 5)) * (0.75 + Math.random() * 0.25),
-        );
-    };
-  }
-  open();
-  return () => {
-    stopped = true;
-    clearTimeout(timer);
-    active?.close();
-    void agent.destroy();
-  };
+  return openRelay(config.sync, config.url, warn, {
+    caps: config.caps,
+    receive: receiver(config, execute),
+  }).stop;
 }

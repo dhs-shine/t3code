@@ -206,6 +206,8 @@ void test("scheduler pushes batches, persists acked cursor, honors 410 tombstone
       res.end(
         JSON.stringify({
           server_acked_seq: maxSeq,
+          session_id: "850788e6-1935-499b-a67a-10df3583a6e1",
+          effective_sync_mode: "transcript_only",
           items_inserted: items.length,
           items_deduplicated: 0,
         }),
@@ -238,11 +240,33 @@ void test("scheduler pushes batches, persists acked cursor, honors 410 tombstone
       ["thread-parent", sampleSnapshot("thread-parent")],
       ["thread-child", sampleSnapshot("thread-child", "thread-parent")],
     ]);
-    const scheduler = new AapHistorySyncScheduler(config, async (id) => snapshots.get(id) ?? null);
+    const parentSnapshot = snapshots.get("thread-parent")!;
+    snapshots.set("thread-parent", {
+      ...parentSnapshot,
+      runs: parentSnapshot.runs.map((run) => ({ ...run, status: "running", completedAt: null })),
+    });
+    const grants = new Map<string, string>();
+    let stopped = false;
+    const scheduler = new AapHistorySyncScheduler(
+      config,
+      async (id) => snapshots.get(id) ?? null,
+      undefined,
+      {
+        grant(id, run, receipt) {
+          if (run && receipt?.effective_sync_mode === "transcript_only") grants.set(id, run);
+          else grants.delete(id);
+        },
+        stop() {
+          stopped = true;
+          grants.clear();
+        },
+      },
+    );
     scheduler.enqueue("thread-parent");
     scheduler.enqueue("thread-child");
     await scheduler.flush();
 
+    assert.deepEqual([...grants], [["thread-parent", "run-1"]]);
     assert.equal(received.length, 2);
     const parent = received[0]!;
     assert.ok(!String(parent.title).includes("topsecret999"));
@@ -271,6 +295,8 @@ void test("scheduler pushes batches, persists acked cursor, honors 410 tombstone
     scheduler.enqueue("thread-parent");
     await scheduler.flush();
     assert.equal(scheduler.halted, true);
+    assert.equal(stopped, true);
+    assert.equal(grants.size, 0);
 
     const preview = buildAapSyncBatches(sampleSnapshot("thread-x"), 1, 0, "full_encrypted");
     assert.equal(preview.length, 1);
