@@ -7,8 +7,10 @@ import * as Metric from "effect/Metric";
 import * as HttpClient from "effect/http/HttpClient";
 import type * as HttpBody from "effect/http/HttpBody";
 import type * as OtlpMetrics from "effect/observability/OtlpMetrics";
+import type * as OtlpTracer from "effect/observability/OtlpTracer";
 import * as OtlpSerialization from "effect/observability/OtlpSerialization";
 
+import * as AapTraceSession from "./AapTraceSession.ts";
 import { otlpExportAttemptFailuresTotal } from "./Metrics.ts";
 
 const aapResourceKeys = new Set([
@@ -52,6 +54,7 @@ export const layer = (signal: OtlpSignal) =>
         (yield* Config.Boolean("T3CODE_AAP_OTLP_METRICS").pipe(
           Config.orElse(() => Config.succeed(false)),
         ));
+      const device = signal === "traces" ? yield* AapTraceSession.deviceForSessions : undefined;
       const decode = serialization.partialSuccess;
       const failures = (reason: string) =>
         Metric.withAttributes(otlpExportAttemptFailuresTotal, { signal, reason });
@@ -78,7 +81,9 @@ export const layer = (signal: OtlpSignal) =>
         ),
       ).pipe(
         Context.add(OtlpSerialization.OtlpSerialization, {
-          traces: counted(serialization.traces),
+          traces: counted((data: OtlpTracer.TraceData) =>
+            serialization.traces(device ? AapTraceSession.withSessions(data, device) : data),
+          ),
           metrics: counted((data: OtlpMetrics.MetricsData) =>
             serialization.metrics(projectResource ? projectAapResource(data) : data),
           ),
